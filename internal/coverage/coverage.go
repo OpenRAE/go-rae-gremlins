@@ -60,6 +60,7 @@ type Coverage struct {
 	buildTags       string
 	coverPkg        string
 	cacheDir        string
+	crossPackage    bool
 	integrationMode bool
 }
 
@@ -93,6 +94,7 @@ func NewWithCmd(
 	buildTags := configuration.Get[string](configuration.UnleashTagsKey)
 	coverPkg := configuration.Get[string](configuration.UnleashCoverPkgKey)
 	integrationMode := configuration.Get[bool](configuration.UnleashIntegrationMode)
+	crossPackage := configuration.Get[bool](configuration.UnleashCrossPackageKey)
 
 	c := &Coverage{
 		cmdContext:      cmdContext,
@@ -103,6 +105,7 @@ func NewWithCmd(
 		mod:             mod,
 		buildTags:       buildTags,
 		coverPkg:        coverPkg,
+		crossPackage:    crossPackage,
 		integrationMode: integrationMode,
 	}
 	for _, opt := range opts {
@@ -234,6 +237,12 @@ func (c *Coverage) executeCoverage(ctx context.Context, profilePath string) (tim
 	}
 
 	return time.Since(start), usage.Peak, nil
+}
+
+// ScanPath is the package pattern this run covers: the whole module, or the
+// subtree the caller scoped it to.
+func (c *Coverage) ScanPath() string {
+	return c.scanPath()
 }
 
 func (c *Coverage) scanPath() string {
