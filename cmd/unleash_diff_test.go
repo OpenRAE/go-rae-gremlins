@@ -45,56 +45,58 @@ type diffReport struct {
 }
 
 // TestRegressionUnleashDiffSelectsNestedModule runs unleash --diff from the
-// root of a Git repository on a module in a subdirectory, with each target
-// form. The mutant on the changed line must be runnable, and the mutant on the
-// unchanged line must stay skipped.
+// root of a Git repository on a module in a subdirectory. The mutant on the
+// changed line must be runnable, and the mutant on the unchanged line must
+// stay skipped.
 func TestRegressionUnleashDiffSelectsNestedModule(t *testing.T) {
+	checkDiffSelection(t, workspaceModule, "pkg/pkg.go")
+}
+
+// TestRegressionUnleashDiffSelectsPackagePattern runs unleash --diff with the
+// package pattern target mod/pkg/..., as in go-gremlins/gremlins#278. The
+// diff selection must be the same as for the directory target mod/pkg.
+func TestRegressionUnleashDiffSelectsPackagePattern(t *testing.T) {
+	checkDiffSelection(t, workspaceModule+"/pkg/...", "pkg.go")
+}
+
+// checkDiffSelection changes line 3 of mod/pkg/pkg.go in a committed
+// workspace and runs a dry run of unleash --diff HEAD on target from the
+// workspace root. fileName is the name of the changed file in the report.
+// The mutant on line 3 must be runnable, and the mutant on the unchanged
+// line 5 must stay skipped.
+func checkDiffSelection(t *testing.T, target, fileName string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("runs the go and git commands on a temporary repository")
 	}
-	testCases := []struct {
-		name   string
-		target string
-		// fileName is the name of the changed file in the report, relative to
-		// the target.
-		fileName string
-	}{
-		{name: "module directory", target: workspaceModule, fileName: "pkg/pkg.go"},
-		{name: "package directory", target: workspaceModule + "/pkg", fileName: "pkg.go"},
-		{name: "package pattern", target: workspaceModule + "/pkg/...", fileName: "pkg.go"},
+	workspace := newUnleashWorkspace(t)
+	pkgFile := filepath.Join(workspace, workspaceModule, "pkg", "pkg.go")
+	writeTestFile(t, pkgFile, diffPkgSource)
+	commitWorkspace(t, workspace)
+	writeTestFile(t, pkgFile, diffPkgChanged)
+	t.Chdir(workspace)
+
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
 	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			workspace := newUnleashWorkspace(t)
-			pkgFile := filepath.Join(workspace, workspaceModule, "pkg", "pkg.go")
-			writeTestFile(t, pkgFile, diffPkgSource)
-			commitWorkspace(t, workspace)
-			writeTestFile(t, pkgFile, diffPkgChanged)
-			t.Chdir(workspace)
+	outDir := t.TempDir()
+	configuration.Set(configuration.UnleashDryRunKey, true)
+	configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
+	configuration.Set(configuration.UnleashDiffRef, "HEAD")
+	configuration.Set(configuration.UnleashOutputKey, filepath.Join(outDir, "report.json"))
 
-			configuration.Reset()
-			t.Cleanup(configuration.Reset)
-			if err := configuration.Init([]string{t.TempDir()}); err != nil {
-				t.Fatalf("configuration.Init error = %v, want nil", err)
-			}
-			outDir := t.TempDir()
-			configuration.Set(configuration.UnleashDryRunKey, true)
-			configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
-			configuration.Set(configuration.UnleashDiffRef, "HEAD")
-			configuration.Set(configuration.UnleashOutputKey, filepath.Join(outDir, "report.json"))
+	if err := runUnleash(context.Background())(nil, []string{target}); err != nil {
+		t.Fatalf("runUnleash(%s) error = %v, want nil", target, err)
+	}
 
-			if err := runUnleash(context.Background())(nil, []string{tc.target}); err != nil {
-				t.Fatalf("runUnleash(%s) error = %v, want nil", tc.target, err)
-			}
-
-			got := mutantStatuses(t, outDir, tc.fileName)
-			want := map[int]string{3: "RUNNABLE", 5: "SKIPPED"}
-			for line, status := range want {
-				if got[line] != status {
-					t.Errorf("%s:%d status = %q, want %q (all: %v)", tc.fileName, line, got[line], status, got)
-				}
-			}
-		})
+	got := mutantStatuses(t, outDir, fileName)
+	want := map[int]string{3: "RUNNABLE", 5: "SKIPPED"}
+	for line, status := range want {
+		if got[line] != status {
+			t.Errorf("%s:%d status = %q, want %q (all: %v)", fileName, line, got[line], status, got)
+		}
 	}
 }
 

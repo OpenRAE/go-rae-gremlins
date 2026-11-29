@@ -314,20 +314,24 @@ func TestFeatureModulePath(t *testing.T) {
 	targets := []struct {
 		name   string
 		target string
-		// want is relative to the current directory. An empty want expects an
-		// error that names the target.
+		// want is relative to the current directory.
 		want string
+		// wantRoot expects the root directory of the volume of the current
+		// directory.
+		wantRoot bool
+		// wantErr expects an error that names the target.
+		wantErr bool
 	}{
 		{name: "directory", target: "some/path", want: filepath.Join("some", "path")},
 		{name: "package pattern of the current directory", target: "./...", want: "."},
 		{name: "package pattern of a directory", target: "some/path/...", want: filepath.Join("some", "path")},
-		{name: "package pattern of the root directory", target: "/...", want: string(filepath.Separator)},
-		{name: "wildcard in a name", target: "some/pa...", want: ""},
-		{name: "wildcard in the middle", target: "some/.../path", want: ""},
-		{name: "bare wildcard", target: "...", want: ""},
-		{name: "missing directory", target: "some/missing", want: ""},
-		{name: "package pattern of a missing directory", target: "some/missing/...", want: ""},
-		{name: "file", target: "some/file.go", want: ""},
+		{name: "package pattern of the root directory", target: "/...", wantRoot: true},
+		{name: "wildcard in a name", target: "some/pa...", wantErr: true},
+		{name: "wildcard in the middle", target: "some/.../path", wantErr: true},
+		{name: "bare wildcard", target: "...", wantErr: true},
+		{name: "missing directory", target: "some/missing", wantErr: true},
+		{name: "package pattern of a missing directory", target: "some/missing/...", wantErr: true},
+		{name: "file", target: "some/file.go", wantErr: true},
 	}
 	for _, tc := range targets {
 		t.Run(tc.name, func(t *testing.T) {
@@ -346,16 +350,16 @@ func TestFeatureModulePath(t *testing.T) {
 
 			got, err := modulePath([]string{tc.target})
 
-			if tc.want == "" {
+			if tc.wantErr {
 				if err == nil || !strings.Contains(err.Error(), tc.target) {
 					t.Errorf("modulePath([%s]) = %q, %v; want an error that names %q", tc.target, got, err, tc.target)
 				}
 
 				return
 			}
-			want := tc.want
-			if !filepath.IsAbs(want) {
-				want = filepath.Join(cwd, want)
+			want := filepath.Join(cwd, tc.want)
+			if tc.wantRoot {
+				want = filepath.VolumeName(cwd) + string(filepath.Separator)
 			}
 			if err != nil || got != want {
 				t.Errorf("modulePath([%s]) = %q, %v; want %q, nil", tc.target, got, err, want)
