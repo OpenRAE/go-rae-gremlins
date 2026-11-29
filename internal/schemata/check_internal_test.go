@@ -99,10 +99,10 @@ func TestLayoutSpansWithRepeatedText(t *testing.T) {
 func TestUniquePackages(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct{ in, want []string }{
-		"none":        {in: nil, want: []string{}},
-		"distinct":    {in: []string{"m/b", "m/a"}, want: []string{"m/b", "m/a"}},
-		"repeats":     {in: []string{"m/b", "m/a", "m/b", "m/a", "m/b"}, want: []string{"m/b", "m/a"}},
-		"only_repeat": {in: []string{"m/a", "m/a"}, want: []string{"m/a"}},
+		"none":        {in: nil, want: nil},
+		"distinct":    {in: []string{modB, modA}, want: []string{modB, modA}},
+		"repeats":     {in: []string{modB, modA, modB, modA, modB}, want: []string{modB, modA}},
+		"only_repeat": {in: []string{modA, modA}, want: []string{modA}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -137,8 +137,8 @@ func TestRemoveSite(t *testing.T) {
 		// members are the remaining first site's members' mutant ids.
 		members [][]int
 	}{
-		"whole":       {sites: []Site{{Node: n, Muts: muts(1, 2)}}, drop: Site{Node: n, Muts: muts(1, 2)}, want: [][]int{}},
-		"no_mutants":  {sites: []Site{{Node: n, Muts: muts(1, 2)}}, drop: Site{Node: n}, want: [][]int{}},
+		"whole":       {sites: []Site{{Node: n, Muts: muts(1, 2)}}, drop: Site{Node: n, Muts: muts(1, 2)}, want: nil},
+		"no_mutants":  {sites: []Site{{Node: n, Muts: muts(1, 2)}}, drop: Site{Node: n}, want: nil},
 		"partial":     {sites: []Site{group}, drop: Site{Node: n, Muts: muts(2)}, want: [][]int{{1, 3}}, members: [][]int{{1}, {3}}},
 		"member_gone": {sites: []Site{group}, drop: Site{Node: n, Muts: muts(3)}, want: [][]int{{1, 2}}, members: [][]int{{1, 2}}},
 		"listed_twice": {
@@ -148,7 +148,7 @@ func TestRemoveSite(t *testing.T) {
 		"absent": {sites: []Site{{Node: n, Muts: muts(1)}}, drop: Site{Node: other, Muts: muts(1)}, want: [][]int{{1}}},
 	}
 	ids := func(ms []Mutant) []int {
-		out := []int{}
+		var out []int
 		for _, m := range ms {
 			out = append(out, m.ID)
 		}
@@ -196,15 +196,15 @@ func TestUnusedImport(t *testing.T) {
 		rendered bool
 		want     string
 	}{
-		"unnamed":        {e: typeError{file: file, offset: at(`"math"`), msg: `p.go:4:2: "math" imported and not used`}, rendered: true, want: ` "math"`},
+		"unnamed":        {e: typeError{file: file, offset: at(`"math"`), msg: `p.go:4:2: "math" imported and not used`}, rendered: true, want: mathImport},
 		"named":          {e: typeError{file: file, offset: at(`m "math"`), msg: `p.go:5:2: "math" imported as m and not used`}, rendered: true, want: `m "math"`},
 		"blank":          {e: typeError{file: file, offset: at(`_ "os"`), msg: `"os" imported and not used`}, rendered: true},
 		"cgo":            {e: typeError{file: file, offset: at(`"C"`), msg: `"C" imported and not used`}, rendered: true},
 		"other_message":  {e: typeError{file: file, offset: at(`"math"`), msg: `undefined: math`}, rendered: true},
-		"not_at_a_spec":  {e: typeError{file: file, offset: at(`import`), msg: `"math" imported and not used`}, rendered: true},
-		"not_rendered":   {e: typeError{file: file, offset: at(`"math"`), msg: `"math" imported and not used`}},
-		"unparsable":     {e: typeError{file: "/q.go", offset: 0, msg: `"math" imported and not used`}, rendered: true},
-		"not_in_overlay": {e: typeError{file: "/r.go", offset: 0, msg: `"math" imported and not used`}, rendered: true},
+		"not_at_a_spec":  {e: typeError{file: file, offset: at(`import`), msg: mathUnused}, rendered: true},
+		"not_rendered":   {e: typeError{file: file, offset: at(`"math"`), msg: mathUnused}},
+		"unparsable":     {e: typeError{file: "/q.go", offset: 0, msg: mathUnused}, rendered: true},
+		"not_in_overlay": {e: typeError{file: "/r.go", offset: 0, msg: mathUnused}, rendered: true},
 	}
 	overlay := map[string][]byte{file: []byte(src), "/q.go": []byte("package")}
 	for name, tc := range cases {
@@ -227,7 +227,7 @@ func TestBlankImports(t *testing.T) {
 	src := []byte("package p\n\nimport (\n\t\"fmt\"\n\t\"math\"\n\tstr \"strings\"\n)\n\nvar x = 1\n")
 	site := strings.Index(string(src), "1\n")
 	spans := []renderedSpan{{start: site, end: site + 1}}
-	out, moved := blankImports(src, spans, map[string]bool{` "math"`: true, `str "strings"`: true})
+	out, moved := blankImports(src, spans, map[string]bool{mathImport: true, `str "strings"`: true})
 	want := "package p\n\nimport (\n\t\"fmt\"\n\t_ \"math\"\n\t_ \"strings\"\n)\n\nvar x = 1\n"
 	if string(out) != want {
 		t.Errorf("got\n%s\nwant\n%s", out, want)
@@ -248,13 +248,13 @@ func TestBlankImports(t *testing.T) {
 func TestLearn(t *testing.T) {
 	t.Parallel()
 	blank := map[string]map[string]bool{}
-	if !learn(blank, map[string]map[string]bool{"/p.go": {` "math"`: true}}) {
+	if !learn(blank, map[string]map[string]bool{absPkgFile: {mathImport: true}}) {
 		t.Error("a new import is not progress")
 	}
-	if learn(blank, map[string]map[string]bool{"/p.go": {` "math"`: true}}) {
+	if learn(blank, map[string]map[string]bool{absPkgFile: {mathImport: true}}) {
 		t.Error("an import already blanked is progress")
 	}
-	if !learn(blank, map[string]map[string]bool{"/p.go": {` "math"`: true, ` "os"`: true}}) {
+	if !learn(blank, map[string]map[string]bool{absPkgFile: {mathImport: true, osImport: true}}) {
 		t.Error("a new import beside a blanked one is not progress")
 	}
 }

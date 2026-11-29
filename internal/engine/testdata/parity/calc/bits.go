@@ -26,3 +26,6 @@ func Both(a, b bool) bool { return a && b }
 // Either is checked only at (true, true), where || and && agree: its mutant
 // lives.
 func Either(a, b bool) bool { return a || b }
+
+// Not is pinned by TestBits: its double negation is killed.
+func Not(a bool) bool { return !a }

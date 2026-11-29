@@ -18,49 +18,51 @@ package schemata
 
 import (
 	"testing"
-
-	"github.com/go-gremlins/gremlins/internal/mutator"
 )
 
-// TestNetFailedChecksTheMutantsOwnPackage holds the mutants of a package
-// whose rewritten files failed to write -- BuildAll records that error under
-// the package itself -- to the per-mutant path even when their selection
-// names only a dependent package that built: no binary compiles them in.
-func TestNetFailedChecksTheMutantsOwnPackage(t *testing.T) {
+// TestNetFailedNetsTheCandidatesOfAFailedPackage nets each still-placed
+// candidate of a package whose build, null run, or rewritten files failed,
+// and keeps the candidates of the other packages and a reason given first.
+func TestNetFailedNetsTheCandidatesOfAFailedPackage(t *testing.T) {
 	t.Parallel()
 	const writeErr = "schemata: write p/p.go: permission denied"
 	testCases := map[string]struct {
-		need   map[string][]string
-		failed map[string]string
-		want   []string
+		failed  map[string]string
+		reasons []string
+		want    []string
 	}{
-		"own_package_write_failed_selection_only_dependent": {
-			need:   map[string][]string{"m/p": {"m/dep"}, "m/q": {"m/q"}},
-			failed: map[string]string{"m/p": writeErr},
-			want:   []string{writeErr, writeErr, ""},
+		"package_write_failed": {
+			failed:  map[string]string{modP: writeErr},
+			reasons: []string{"", "", ""},
+			want:    []string{writeErr, writeErr, ""},
 		},
-		"selected_package_failed": {
-			need:   map[string][]string{"m/p": {"m/dep"}, "m/q": {"m/q"}},
-			failed: map[string]string{"m/dep": "build failed"},
-			want:   []string{"build failed", "build failed", ""},
+		"other_package_failed": {
+			failed:  map[string]string{"m/q": buildFailed},
+			reasons: []string{"", "", ""},
+			want:    []string{"", "", buildFailed},
+		},
+		"earlier_reason_kept": {
+			failed:  map[string]string{modP: buildFailed},
+			reasons: []string{"no site", "", ""},
+			want:    []string{"no site", buildFailed, ""},
 		},
 		"nothing_failed": {
-			need: map[string][]string{"m/p": {"m/dep"}, "m/q": {"m/q"}},
-			want: []string{"", "", ""},
+			reasons: []string{"", "", ""},
+			want:    []string{"", "", ""},
 		},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := &preparer{
-				muts:    make([]mutator.Mutator, 3),
-				reasons: make([]string, 3),
-				pkgOf:   []string{"m/p", "m/p", "m/q"},
+				cands:   make([]Candidate, 3),
+				reasons: tc.reasons,
+				pkgOf:   []string{modP, modP, "m/q"},
 			}
-			p.netFailed(tc.need, tc.failed)
+			p.netFailed(tc.failed)
 			for i, want := range tc.want {
 				if p.reasons[i] != want {
-					t.Errorf("mutant %d (%s): reason %q, want %q", i, p.pkgOf[i], p.reasons[i], want)
+					t.Errorf("candidate %d (%s): reason %q, want %q", i, p.pkgOf[i], p.reasons[i], want)
 				}
 			}
 		})

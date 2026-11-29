@@ -1,8 +1,7 @@
 // Package calc holds the sites the schemata parity run compares: a KILLED
-// and a LIVED mutant of every mutator, a suppressed site, an uncovered
-// function, a mutant that outlives the test timeout, two operators on one
-// line, constant sites (consts.go) and a line only another package's test
-// executes (Twice).
+// and a LIVED mutant of every mutator, an uncovered function, a mutant that
+// outlives the test timeout, two operators on one line, constant sites
+// (consts.go) and a line only another package's test executes (Twice).
 package calc
 
 import "time"
@@ -79,6 +78,16 @@ func Grow(a, b int) int {
 	return a
 }
 
-// Twice is executed by no test of calc, only by parity/other's TestQuad,
-// which kills its mutant when --cross-package runs it.
+// Twice is executed by no test of calc, only by parity/other's TestQuad. The
+// tests of calc judge its mutants, and they do not execute it.
 func Twice(x int) int { return x * 2 }
+
+// Triple is checked directly only at 0, where * and / agree, and through a
+// child program that TestTripleThroughGoRun builds with go run: the child
+// kills the mutant only when it builds and runs the mutated code.
+func Triple(x int) int { return x * 3 }
+
+// Quit is checked by TestQuit, which exits 0 when the result is wrong: go
+// test fails a test binary whose test calls os.Exit(0), so the mutant is
+// killed.
+func Quit(a, b int) int { return a % b }

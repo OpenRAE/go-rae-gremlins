@@ -61,6 +61,7 @@ const (
 	paramOutputDiffStatuses = "output-diff-statuses"
 	paramOutput             = "output"
 	paramIntegrationMode    = "integration"
+	paramSchemata           = "schemata"
 	paramExcludeFiles       = "exclude-files"
 	paramTestCPU            = "test-cpu"
 	paramWorkers            = "workers"
@@ -339,6 +340,10 @@ func unleashFlags() []*flags.Flag {
 		{
 			Name: paramIntegrationMode, CfgKey: configuration.UnleashIntegrationMode, Shorthand: "i", DefaultV: false,
 			Usage: "makes Gremlins run the complete test suite for each mutation",
+		},
+		{
+			Name: paramSchemata, CfgKey: configuration.UnleashSchemataKey, DefaultV: false,
+			Usage: "build the test binary of each package once and run each mutant with it (mutant schemata)",
 		},
 		{
 			Name: paramExcludeFiles, CfgKey: configuration.UnleashExcludeFiles, Shorthand: "E", DefaultV: []string(nil),

@@ -261,9 +261,9 @@ func TestRenderRejectsMalformedSites(t *testing.T) {
 		blamed  int // index in spans of the site the SiteError must name
 	}{
 		"partial_overlap":  {spans: [][2]int{{1, 5}, {3, 8}}, want: "aW(bcde)fghij", wantErr: errOverlap, blamed: 1},
-		"outside_source":   {spans: [][2]int{{2, 4}, {8, 20}}, want: "abW(cd)efghij", wantErr: errForeignFile, blamed: 1},
-		"invalid_position": {spans: [][2]int{{-1, 3}, {2, 4}}, want: "abW(cd)efghij", wantErr: errBadRange, blamed: 0},
-		"end_before_pos":   {spans: [][2]int{{2, 4}, {6, 3}}, want: "abW(cd)efghij", wantErr: errBadRange, blamed: 1},
+		"outside_source":   {spans: [][2]int{{2, 4}, {8, 20}}, want: renderedSpans, wantErr: errForeignFile, blamed: 1},
+		"invalid_position": {spans: [][2]int{{-1, 3}, {2, 4}}, want: renderedSpans, wantErr: errBadRange, blamed: 0},
+		"end_before_pos":   {spans: [][2]int{{2, 4}, {6, 3}}, want: renderedSpans, wantErr: errBadRange, blamed: 1},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -345,15 +345,15 @@ func TestRenderRejectsSitesFromAnotherFile(t *testing.T) {
 		},
 		// b.go is exactly a.go's length and its site has a.go's offsets.
 		"same_size_foreign_site_first": {
-			bSrc: "package p\nvar y = 3 + 4\n", src: aSrc, order: []string{"b", "a"},
+			bSrc: otherFileSrc, src: aSrc, order: []string{"b", "a"},
 			want: "package p\nvar x = W(1 + 2)\n", wantErr: []error{errForeignFile},
 		},
 		"same_size_only_foreign_site": {
-			bSrc: "package p\nvar y = 3 + 4\n", src: aSrc, order: []string{"b"},
+			bSrc: otherFileSrc, src: aSrc, order: []string{"b"},
 			want: aSrc, wantErr: []error{errForeignFile},
 		},
 		"size_mismatch": {
-			bSrc: "package p\nvar y = 3 + 4\n", src: aSrc + "// extra\n", order: []string{"a"},
+			bSrc: otherFileSrc, src: aSrc + "// extra\n", order: []string{"a"},
 			want: aSrc + "// extra\n", wantErr: []error{errSourceSize},
 		},
 	}

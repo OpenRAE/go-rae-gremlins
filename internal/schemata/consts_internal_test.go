@@ -14,6 +14,19 @@
  *    limitations under the License.
  */
 
-// Package procgroup runs a command in its own process group so that it can
-// be killed together with every process it started.
-package procgroup
+package schemata
+
+// The texts that several internal tests use.
+const (
+	modA          = "m/a"
+	modB          = "m/b"
+	modP          = "m/p"
+	buildFailed   = "build failed"
+	mathImport    = ` "math"`
+	osImport      = ` "os"`
+	mathUnused    = `"math" imported and not used`
+	secondPrefix  = "_gremlins2"
+	renderedSpans = "abW(cd)efghij"
+	otherFileSrc  = "package p\nvar y = 3 + 4\n"
+	absPkgFile    = "/p.go"
+)

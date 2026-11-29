@@ -130,6 +130,18 @@ make clean
 - Handles test timeouts and viability checks
 - Works with temporary directories to isolate mutations
 
+**Schemata (`internal/schemata/`)**
+
+- Mutant schemata, behind `--schemata` (default off). See
+  [ADR 0013](docs/adr/0013-mutant-schemata.md)
+- Rewrites each mutation site to a test of the active mutant, and builds
+  the test binary of each package once with `go test -c -overlay`
+- Does not import `internal/engine` or `internal/mutator`: each spec gives
+  the edit of its mutants (`spec.edit`), and the engine passes the edits
+- `internal/engine/schemata.go` runs each placed mutant with its test
+  binary and `GREMLINS_MUTANT=<id>`. A mutant that the build cannot place
+  runs with `go test`
+
 **Report (`internal/report/`)**
 
 - Formats and outputs mutation testing results
@@ -162,7 +174,10 @@ make clean
    `Equivalent` mutant (see `internal/engine/equivalent.go`). A
    `//gremlins:ignore` directive removes mutants of a line, a block,
    or a file before they are created (see `internal/engine/ignore.go`)
-7. Worker pool processes runnable mutants:
+7. With `--schemata`, the engine collects the mutants and builds the
+   schema build. Each placed mutant runs with its prebuilt test binary,
+   with the same status rules. The other mutants take the next step
+8. Worker pool processes runnable mutants:
    - Copy code to temp workdir
    - Apply mutation via `Mutator.Apply()`
    - Run tests
@@ -170,7 +185,7 @@ make clean
      `TimedOut`, `MemoryError` (memory limit passed), `NotViable`
      (build failed)
    - Rollback mutation
-8. Report results with efficacy/coverage metrics
+9. Report results with efficacy/coverage metrics
 
 **Adding New Mutation Type:**
 
@@ -178,7 +193,9 @@ make clean
 2. Update `Types` slice and `String()` method
 3. Register a spec for the type in `internal/engine/specs.go`. Use a
    `tokenSpec` table for a token replacement. Put the spec at its
-   candidate position in the registration order
+   candidate position in the registration order. Its `edit` method gives
+   the edit for the schema build; an edit that `internal/schemata` cannot
+   place runs with `go test`
 4. Set the default in `internal/configuration/mutantenabled.go`. The
    configuration key and the flag come from `mutator.Types`
 5. Add the type to `docs/docs/schema/configuration.json`. Add its page
@@ -231,6 +248,7 @@ internal/
   mutator/             - Mutation definitions and interface
   process/             - Command runs that stop the process group
   report/              - Result formatting and output
+  schemata/            - Mutant schemata: site rewrite and one build per package
   typeinfo/            - Operand type facts for mutant eligibility
 tools/
   architecture/        - Architecture model and design checker (make architecture)

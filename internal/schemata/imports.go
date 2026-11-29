@@ -183,7 +183,9 @@ func constantUsesOnly(info *types.Info, syn *ast.File, sites []Site, key string)
 		} else {
 			obj = info.Implicits[spec]
 		}
-		pn, _ = obj.(*types.PkgName)
+		if p, ok := obj.(*types.PkgName); ok {
+			pn = p
+		}
 	}
 	if pn == nil {
 		return false

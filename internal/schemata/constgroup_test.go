@@ -23,24 +23,22 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/go-gremlins/gremlins/internal/engine"
-	"github.com/go-gremlins/gremlins/internal/schemata"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
 // TestConstantGroupsBehave is TestFormsBehave for the sites inside a
 // constant-valued operand of a non-constant expression: every site of
 // testdata/constgroup is placed -- each maximal constant operand as one
 // constant site -- and under each mutant id the schema prints what the plain
-// token mutant prints, and records the reach.
+// mutant prints.
 func TestConstantGroupsBehave(t *testing.T) {
 	t.Parallel()
 	fx := renderFixture(t, "constgroup", formsMutators)
-	// The fixture must hold what it is there for: in Room, both mutants of
+	// The fixture must hold what it is there for: in Room, the mutant of
 	// each of the two - folded into the constant, and the third - outside it.
 	roomLine := 0
 	for i, l := range strings.Split(string(fx.src), "\n") {
@@ -54,8 +52,8 @@ func TestConstantGroupsBehave(t *testing.T) {
 			room = append(room, fmt.Sprintf("%s@%d", p.mt, fx.fset.Position(p.pos).Column))
 		}
 	}
-	if len(room) != 6 {
-		t.Errorf("Room has mutants %v, want ARITHMETIC_BASE and INVERT_NEGATIVES at each of three -", room)
+	if want := []string{"ARITHMETIC_BASE@23", "ARITHMETIC_BASE@49", "ARITHMETIC_BASE@60"}; !slices.Equal(room, want) {
+		t.Errorf("Room has mutants %v, want %v: ARITHMETIC_BASE at each of three -", room, want)
 	}
 	// Wide's / -> * overflows int: the plain mutant does not compile, and is
 	// never generated.
@@ -73,21 +71,18 @@ func TestConstantGroupsBehave(t *testing.T) {
 // requires exactly the mutants named to be refused, each with its reason,
 // and every other mutant placed. A per-mutant refusal is a mutant whose
 // folded value would not compile -- a division by zero, a value its type
-// cannot hold -- so the engine's type check is asked too, and must find the
-// plain mutant not viable: it is never generated.
+// cannot hold. Such a mutant runs with go test, which reports it NOT VIABLE.
 func TestConstantGroupRefusals(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
 		body string
 		// refused maps "<mutator> <token>" to a fragment of the reason.
 		refused map[string]string
-		// notViable are the refused mutants the engine never generates.
-		notViable []string
 	}{
 		"conversion_to_string_on_the_path": {
 			body: "func f(s string) bool { return string(rune(64+1)) == s }",
 			refused: map[string]string{
-				"ARITHMETIC_BASE +": "conversion to string",
+				addPlus: "conversion to string",
 			},
 		},
 		"division_by_zero": {
@@ -95,7 +90,6 @@ func TestConstantGroupRefusals(t *testing.T) {
 			refused: map[string]string{
 				"ARITHMETIC_BASE *": "divides by zero",
 			},
-			notViable: []string{"ARITHMETIC_BASE *"},
 		},
 		"every_mutant_refused_each_for_its_reason": {
 			body: "func f(v uint8) uint8 { return uint8(250/(1*5)) + v }",
@@ -103,18 +97,17 @@ func TestConstantGroupRefusals(t *testing.T) {
 				"ARITHMETIC_BASE /": "does not fit",
 				"ARITHMETIC_BASE *": "divides by zero",
 			},
-			notViable: []string{"ARITHMETIC_BASE /", "ARITHMETIC_BASE *"},
 		},
 		"len_of_a_constant_string": {
 			body: "func f(n int) int { return len(string(rune(127+1)))*3 + n }",
 			refused: map[string]string{
-				"ARITHMETIC_BASE +": "call between a constant group and its site",
+				addPlus: "call between a constant group and its site",
 			},
 		},
 		"len_of_a_constant_string_const": {
 			body: "const k = 127\nfunc f(n int) int { return len(string(rune(k+1)))*3 + n }",
 			refused: map[string]string{
-				"ARITHMETIC_BASE +": "call between a constant group and its site",
+				addPlus: "call between a constant group and its site",
 			},
 		},
 		"overflow_in_a_conversion": {
@@ -122,7 +115,6 @@ func TestConstantGroupRefusals(t *testing.T) {
 			refused: map[string]string{
 				"ARITHMETIC_BASE /": "does not fit",
 			},
-			notViable: []string{"ARITHMETIC_BASE /"},
 		},
 	}
 	for name, tc := range cases {
@@ -130,7 +122,7 @@ func TestConstantGroupRefusals(t *testing.T) {
 			t.Parallel()
 			src := []byte("package p\n\n" + tc.body + "\n")
 			fset := token.NewFileSet()
-			f, info := typeCheck(t, fset, "p.go", src)
+			f, info := typeCheck(t, fset, pkgFile, src)
 			sites, plain := discover(f)
 			grouped := schemata.GroupConstantSites(info, []*ast.File{f}, sites)
 			out, errs := schemata.Render(fset, fset.File(f.Pos()), src, grouped,
@@ -164,20 +156,6 @@ func TestConstantGroupRefusals(t *testing.T) {
 			}
 			if len(got) < len(plain) && bytes.Equal(out, src) {
 				t.Error("no mutant was placed")
-			}
-			if len(tc.notViable) == 0 {
-				return
-			}
-			dir := writeModule(t, map[string][]byte{"p.go": src})
-			v := engine.NewTypeViability(dir, "")
-			for _, p := range plain {
-				k := key(p.id)
-				to, _ := engine.TokenMutation(p.mt, p.tok)
-				pos := fset.Position(p.pos)
-				pos.Filename = filepath.Join(dir, "p.go")
-				if want := !slices.Contains(tc.notViable, k); v.Viable(pos, to) != want {
-					t.Errorf("%s: engine viability %v, want %v", k, !want, want)
-				}
 			}
 		})
 	}
@@ -240,7 +218,7 @@ func TestGroupConstantSites(t *testing.T) {
 			t.Parallel()
 			src := []byte("package p\n\n" + tc.body + "\n")
 			fset := token.NewFileSet()
-			f, info := typeCheck(t, fset, "p.go", src)
+			f, info := typeCheck(t, fset, pkgFile, src)
 			sites, _ := discover(f)
 			grouped := schemata.GroupConstantSites(info, []*ast.File{f}, sites)
 			gotGroups, single, muts := map[string]int{}, 0, 0
@@ -285,7 +263,7 @@ func TestGroupConstantSites(t *testing.T) {
 // dropped with its reason and the group placed with the rest.
 func TestRewritePackagePlacesAGroupInPart(t *testing.T) {
 	t.Parallel()
-	dir := writeModule(t, map[string][]byte{"p.go": []byte("package p\n\nfunc F(n int) int { return n + 6/(1*0+1) }\n")})
+	dir := writeModule(t, map[string][]byte{pkgFile: []byte("package p\n\nfunc F(n int) int { return n + 6/(1*0+1) }\n")})
 	pkg := loadPkg(t, dir, ".")
 	sites := pkgSites(pkg)
 	_, placed, dropped := schemata.RewritePackage(context.Background(), pkg, sites, "")
@@ -332,7 +310,7 @@ func TestRenderRefusesAPartialGroupThatMovesLines(t *testing.T) {
 	t.Parallel()
 	src := []byte("package p\n\ntype b struct{ r float64 }\n\nfunc f(v b) float64 {\n\treturn v.\n\t\tr * (1.5 + 1.0/(1*0+1))\n}\n")
 	fset := token.NewFileSet()
-	f, info := typeCheck(t, fset, "p.go", src)
+	f, info := typeCheck(t, fset, pkgFile, src)
 	sites, plain := discover(f)
 	grouped := schemata.GroupConstantSites(info, []*ast.File{f}, sites)
 	var group schemata.Site

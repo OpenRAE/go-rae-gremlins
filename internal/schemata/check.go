@@ -126,7 +126,11 @@ func rewritePackage(ctx context.Context, pkg *packages.Package, sites []Site, ta
 	if err := checkGoVersion(pkg); err != nil {
 		return nil, nil, dropAll(nil, sites, err)
 	}
-	prefix := ChoosePrefix(slices.Concat(pkg.Syntax, otherFiles(pkg)))
+	others, err := otherFiles(pkg)
+	if err != nil {
+		return nil, nil, dropAll(nil, sites, err)
+	}
+	prefix := ChoosePrefix(slices.Concat(pkg.Syntax, others))
 	helperPath := filepath.Join(pkg.Dir, HelperFileName(prefix))
 	if _, err := os.Stat(helperPath); err == nil {
 		return nil, nil, dropAll(nil, sites, fmt.Errorf("schemata: %s already exists", helperPath))
@@ -385,26 +389,34 @@ func groupSites(pkg *packages.Package, sites []Site) ([]*sourceFile, []SiteError
 // otherFiles parses the Go files in pkg's directory that are not in its
 // syntax -- its tests, and files excluded by build constraints -- so that the
 // prefix avoids their identifiers too: an internal test file shares the
-// package scope. Over-inclusion only lengthens the prefix.
-func otherFiles(pkg *packages.Package) []*ast.File {
+// package scope. Over-inclusion only lengthens the prefix. A file that does
+// not parse still gives the identifiers that it has. It returns an error
+// when it cannot read the directory or a file, whose identifiers the prefix
+// could then collide with.
+func otherFiles(pkg *packages.Package) ([]*ast.File, error) {
 	have := map[string]bool{}
 	for _, f := range pkg.Syntax {
 		have[pkg.Fset.File(f.Pos()).Name()] = true
 	}
-	paths, _ := filepath.Glob(filepath.Join(pkg.Dir, "*.go"))
+	entries, err := os.ReadDir(pkg.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("schemata: read %s: %w", pkg.Dir, err)
+	}
 	var out []*ast.File
 	fset := token.NewFileSet()
-	for _, p := range paths {
-		if have[p] {
+	for _, e := range entries {
+		p := filepath.Join(pkg.Dir, e.Name())
+		if e.IsDir() || filepath.Ext(p) != ".go" || have[p] {
 			continue
 		}
-		// A file that does not parse still yields the identifiers it has.
-		if f, _ := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution); f != nil {
-			out = append(out, f)
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if f == nil {
+			return nil, fmt.Errorf("schemata: read %s: %w", p, err)
 		}
+		out = append(out, f)
 	}
 
-	return out
+	return out, nil
 }
 
 // checkGoVersion refuses a module whose go version is below minGoVersion.

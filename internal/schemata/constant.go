@@ -27,39 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/go-gremlins/gremlins/internal/mutator"
 )
-
-// constMutations mirrors the engine's rewrite table for the operators of the
-// expression mutators' sites: a constant site's mutated values are
-// folded from it, so it must rewrite exactly as the engine does (the tests
-// hold it to engine.TokenMutation).
-var constMutations = map[mutator.Type]map[token.Token]token.Token{
-	mutator.ArithmeticBase: {
-		token.ADD: token.SUB, token.SUB: token.ADD, token.MUL: token.QUO,
-		token.QUO: token.MUL, token.REM: token.MUL,
-	},
-	mutator.ConditionalsBoundary: {
-		token.GEQ: token.GTR, token.GTR: token.GEQ, token.LEQ: token.LSS, token.LSS: token.LEQ,
-	},
-	mutator.ConditionalsNegation: {
-		token.EQL: token.NEQ, token.NEQ: token.EQL, token.GEQ: token.LSS,
-		token.GTR: token.LEQ, token.LEQ: token.GTR, token.LSS: token.GEQ,
-	},
-	mutator.InvertNegatives: {token.SUB: token.ADD},
-	mutator.InvertBitwise: {
-		token.AND: token.OR, token.OR: token.AND, token.XOR: token.AND, token.AND_NOT: token.AND,
-		token.SHL: token.SHR, token.SHR: token.SHL,
-	},
-	mutator.InvertLogical: {token.LAND: token.LOR, token.LOR: token.LAND},
-}
-
-func constMutation(mt mutator.Type, tok token.Token) (token.Token, bool) {
-	to, ok := constMutations[mt][tok]
-
-	return to, ok
-}
 
 // maxWitnessArity bounds the parameters, and the results, of a callee used
 // as a float site's witness.
@@ -192,9 +160,9 @@ func constantForm(info *types.Info, sizes types.Sizes, e ast.Expr, c folded, pre
 		}
 	}
 	t := info.Types[e].Type
-	b, _ := t.Underlying().(*types.Basic)
+	b, basic := t.Underlying().(*types.Basic)
 	switch {
-	case b == nil || b.Info()&types.IsUntyped != 0 && b.Kind() != types.UntypedBool:
+	case !basic || b.Info()&types.IsUntyped != 0 && b.Kind() != types.UntypedBool:
 		return "", fmt.Errorf("%w: constant of type %v", ErrUnsupported, t)
 	case b.Info()&types.IsBoolean != 0:
 		return boolForm(info, e, c, prefix, h, ctx, spell)
@@ -208,77 +176,65 @@ func constantForm(info *types.Info, sizes types.Sizes, e ast.Expr, c folded, pre
 }
 
 // folded is a constant site's original value and its mutants' values, with
-// their ids, in the order of the site's mutator types.
+// their ids, in the order of the site's mutants.
 type folded struct {
 	c0  constant.Value
 	ids []int
 	cs  []constant.Value
 }
 
-// foldSite folds the site's original value and each present mutant's.
+// foldSite folds the site's original value and each mutant's.
 func foldSite(info *types.Info, e ast.Expr, s Site) (folded, error) {
-	op, mts := siteMutators(e)
-	if mts == nil {
-		return folded{}, fmt.Errorf("%w: constant %s site", ErrUnsupported, op)
-	}
-	all, err := ids(s, mts...)
-	if err != nil {
-		return folded{}, err
-	}
 	out := folded{c0: info.Types[e].Value}
-	for i, id := range all {
-		if id == 0 {
-			continue
-		}
-		to, ok := constMutation(mts[i], op)
-		if !ok {
-			return folded{}, fmt.Errorf("%w: no %s mutation of %s", ErrUnsupported, mts[i], op)
-		}
-		v, err := fold(info, e, to)
+	for _, m := range s.Muts {
+		v, err := foldEdit(info, e, m.Edit)
 		if err != nil {
 			return folded{}, err
 		}
-		out.ids = append(out.ids, id)
+		out.ids = append(out.ids, m.ID)
 		out.cs = append(out.cs, v)
 	}
 
 	return out, nil
 }
 
-// siteMutators returns the operator of the site e and the mutator types
-// whose mutants a constant site of it takes, in their fixed order; nil for
-// an operator no constant form folds.
-func siteMutators(e ast.Expr) (token.Token, []mutator.Type) {
-	var mts []mutator.Type
-	var op token.Token
-	switch e := e.(type) {
-	case *ast.BinaryExpr:
-		op = e.Op
-		switch op { //nolint:exhaustive // only the expression mutators' operators fold; default refuses the rest
-		case token.ADD, token.MUL, token.QUO, token.REM:
-			mts = []mutator.Type{mutator.ArithmeticBase}
-		case token.SUB:
-			mts = []mutator.Type{mutator.ArithmeticBase, mutator.InvertNegatives}
-		case token.LSS, token.LEQ, token.GTR, token.GEQ:
-			mts = []mutator.Type{mutator.ConditionalsBoundary, mutator.ConditionalsNegation}
-		case token.EQL, token.NEQ:
-			mts = []mutator.Type{mutator.ConditionalsNegation}
-		case token.AND, token.OR, token.XOR, token.AND_NOT, token.SHL, token.SHR:
-			mts = []mutator.Type{mutator.InvertBitwise}
-		case token.LAND, token.LOR:
-			mts = []mutator.Type{mutator.InvertLogical}
+// foldEdit folds e with the edit applied: e with its operator replaced, or
+// !!x for the !x of a double negation, whose value is the value of x.
+func foldEdit(info *types.Info, e ast.Expr, edit Edit) (constant.Value, error) {
+	switch edit.Kind {
+	case ReplaceToken:
+		if edit.To == siteOp(e) {
+			return nil, fmt.Errorf("%w: edit keeps the operator %s", ErrUnsupported, edit.To)
 		}
-	case *ast.UnaryExpr:
-		op = e.Op
-		switch op { //nolint:exhaustive // only - and + are unary sites
-		case token.SUB:
-			mts = []mutator.Type{mutator.ArithmeticBase, mutator.InvertNegatives}
-		case token.ADD:
-			mts = []mutator.Type{mutator.ArithmeticBase}
+
+		return fold(info, e, edit.To)
+	case DoubleNegation:
+		u, ok := e.(*ast.UnaryExpr)
+		if !ok || u.Op != token.NOT {
+			return nil, fmt.Errorf("%w: double negation of a %T", ErrUnsupported, e)
 		}
+		x := info.Types[u.X].Value
+		if x == nil || x.Kind() != constant.Bool {
+			return nil, fmt.Errorf("%w: double negation of %v", ErrUnsupported, x)
+		}
+
+		return x, nil
+	case AddReturn:
 	}
 
-	return op, mts
+	return nil, fmt.Errorf("%w: edit of kind %d at a constant", ErrUnsupported, edit.Kind)
+}
+
+// siteOp returns the operator of the expression site e, or token.ILLEGAL.
+func siteOp(e ast.Expr) token.Token {
+	switch e := e.(type) {
+	case *ast.BinaryExpr:
+		return e.Op
+	case *ast.UnaryExpr:
+		return e.Op
+	}
+
+	return token.ILLEGAL
 }
 
 // fold evaluates e with its operator replaced by op, as go/types folds a
@@ -288,8 +244,8 @@ func fold(info *types.Info, e ast.Expr, op token.Token) (constant.Value, error) 
 	switch e := e.(type) {
 	case *ast.UnaryExpr:
 		x := info.Types[e.X].Value
-		if x == nil || x.Kind() != constant.Int && x.Kind() != constant.Float {
-			return nil, fmt.Errorf("%w: unary operand %v", ErrUnsupported, x)
+		if x == nil || x.Kind() != constant.Int && x.Kind() != constant.Float || op != token.ADD && op != token.SUB {
+			return nil, fmt.Errorf("%w: unary %s of %v", ErrUnsupported, op, x)
 		}
 
 		return constant.UnaryOp(op, x, 0), nil
@@ -459,22 +415,22 @@ func intForm(info *types.Info, sizes types.Sizes, e ast.Expr, c folded, b *types
 		lits[i] = v.ExactString()
 	}
 	h.Use("Bit")
-	var sb strings.Builder
-	sb.WriteString("(")
+	var sb text
+	sb.add("(")
 	// The constant's type, where the spelling would lose it: a typed operand
 	// carries it; an untyped rune operand gives its default type.
 	if op := operationOperand(info, e); basicKind(info.Types[op].Type) != types.UntypedInt {
-		sb.WriteString("(" + inner(op) + ")*0 + ")
+		sb.add("(", inner(op), ")*0 + ")
 	}
-	sb.WriteString(lits[0] + "*(1")
+	sb.add(lits[0], "*(1")
 	for _, id := range c.ids {
-		sb.WriteString("-" + bitTerm(prefix, id))
+		sb.add("-", bitTerm(prefix, id))
 	}
-	sb.WriteString(")")
+	sb.add(")")
 	for i, id := range c.ids {
-		sb.WriteString(" + " + lits[i+1] + "*" + bitTerm(prefix, id))
+		sb.add(" + ", lits[i+1], "*", bitTerm(prefix, id))
 	}
-	sb.WriteString(")")
+	sb.add(")")
 
 	return sb.String(), nil
 }
@@ -526,12 +482,12 @@ func boolForm(info *types.Info, e ast.Expr, c folded, prefix string, h *HelperSe
 	}
 	n := len(c.ids)
 	name := prefix + "Bool" + strconv.Itoa(n)
-	var params, args, arms strings.Builder
+	var params, args, arms text
 	for i, id := range c.ids {
 		k := strconv.Itoa(i + 1)
-		params.WriteString("id" + k + ", ")
-		args.WriteString(strconv.Itoa(id) + ", ")
-		fmt.Fprintf(&arms, "\tcase %[1]sActive != 0 && %[1]sActive == id%[2]s:\n\t\t%[1]sReached()\n\t\treturn c%[2]s\n", prefix, k)
+		params.add("id", k, ", ")
+		args.add(strconv.Itoa(id), ", ")
+		arms.addf("\tcase %[1]sActive == id%[2]s:\n\t\treturn c%[2]s\n", prefix, k)
 	}
 	cs := []string{"c0"}
 	vals := []string{c.c0.ExactString()}
@@ -574,9 +530,9 @@ func floatForm(info *types.Info, e ast.Expr, c folded, b *types.Basic, prefix st
 	// near a float32 rounding midpoint would round otherwise than the plain
 	// mutant, which converts the exact constant to float32 once. b(lit) is
 	// that one rounding; b to T, of underlying type b, is exact.
-	var arms strings.Builder
+	var arms text
 	for i, id := range c.ids {
-		fmt.Fprintf(&arms, "\tif %[1]sActive != 0 && %[1]sActive == %[2]d {\n\t\t%[1]sReached()\n\t\treturn T(%[4]s(%[3]s))\n\t}\n", prefix, id, lits[i+1], b.Name())
+		arms.addf("\tif %[1]sActive == %[2]d {\n\t\treturn T(%[4]s(%[3]s))\n\t}\n", prefix, id, lits[i+1], b.Name())
 	}
 	h.AddRaw(fmt.Sprintf("// %[1]s is a float constant's value, in the type T inferred from the witness\n"+
 		"// or given explicitly.\n"+
@@ -743,8 +699,8 @@ func callFree(x ast.Expr) bool {
 // took, and identifiers and selectors only. The witness is the original
 // text, so the lhs must hold no site (no index, no call), whose rendered
 // form the assignment would evaluate but the witness would not; and it must
-// dereference no pointer, which the witness would do before the site records
-// its reach.
+// dereference no pointer, which the witness would do among the arguments of
+// the helper, before the store.
 func witnessLHS(info *types.Info, e ast.Expr, st *ast.AssignStmt, b *types.Basic) (ast.Expr, error) {
 	i := slices.IndexFunc(st.Rhs, func(r ast.Expr) bool { return ast.Unparen(r) == e })
 	if st.Tok != token.ASSIGN || i < 0 || len(st.Lhs) != 1 || len(st.Rhs) != 1 {
@@ -796,8 +752,8 @@ func witnessOperand(info *types.Info, e ast.Expr, bin *ast.BinaryExpr, b *types.
 // derefFree reports whether evaluating &x, for x of identifiers and selectors
 // only, dereferences no pointer: no field selection in it goes through one,
 // implicitly or through an embedded field. A nil pointer there would panic
-// among the witness's arguments, before the site records its reach, where
-// the original panics at the store, after it. A package-qualified name
+// among the witness's arguments, where the original panics at the store,
+// after the value. A package-qualified name
 // dereferences nothing; a selection the type information does not hold is
 // refused.
 func derefFree(info *types.Info, x ast.Expr) bool {

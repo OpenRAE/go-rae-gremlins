@@ -20,9 +20,11 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"slices"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
 // extremeSpec is a Descartes spec of ADR 0012. It adds a return statement
@@ -47,6 +49,19 @@ func (s extremeSpec) eligible(n *NodeToken) bool {
 	_, ok := s.returnValues(n)
 
 	return ok
+}
+
+func (s extremeSpec) edit(n *NodeToken) (schemata.Edit, bool) {
+	values, ok := s.returnValues(n)
+	if !ok {
+		return schemata.Edit{}, false
+	}
+	texts := make([]string, len(values))
+	for i, v := range values {
+		texts[i] = types.ExprString(v)
+	}
+
+	return schemata.Edit{Kind: schemata.AddReturn, Values: texts}, true
 }
 
 func (s extremeSpec) mutate(n *NodeToken) (func(), error) {

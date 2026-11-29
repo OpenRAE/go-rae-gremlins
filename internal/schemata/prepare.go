@@ -26,114 +26,97 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/tools/go/packages"
 
-	"github.com/go-gremlins/gremlins/internal/gomodule"
-	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
 )
 
-// Placed is a mutant compiled into the schema build: its test binaries run it
-// when GREMLINS_MUTANT is ID.
+// Candidate is one mutant to place in the schema build.
+type Candidate struct {
+	Edit Edit
+	// File is the absolute path of the file of the mutant.
+	File string
+	// Pkg is the import path of the package of the mutant.
+	Pkg string
+	// Line and Column are the physical position of the operator of the
+	// mutant, or of the func keyword of an AddReturn mutant. //line
+	// directives do not change them.
+	Line, Column int
+	// Tok is the operator of the mutant, or token.FUNC for an AddReturn
+	// mutant.
+	Tok token.Token
+}
+
+// Placed is a candidate compiled into the schema build: its test binary
+// runs it when MutantEnv is ID.
 type Placed struct {
-	Mutator mutator.Mutator
-	ID      int
+	Index int
+	ID    int
 }
 
-// NetEntry is a mutant that goes through the per-mutant path, and why.
-type NetEntry struct {
-	Mutator mutator.Mutator
-	Reason  string
+// Netted is a candidate that the schema build does not run, and why.
+type Netted struct {
+	Reason string
+	Index  int
 }
 
-// Plan is how a run's mutants execute: the schema build, the mutants placed
-// in it, and the mutants netted to the per-mutant path. Placed and Netted
-// are each in stream order.
+// Plan is how the candidates of a run execute: the schema build, the
+// candidates placed in it, and the candidates netted out of it. Placed and
+// Netted are in candidate order.
 type Plan struct {
 	Build  Build
 	Placed []Placed
-	Netted []NetEntry
+	Netted []Netted
 }
 
-// NullRunFunc runs the test binary bin of build b once, with no mutant
-// selected, for the package whose directory in the original module is pkgDir.
-// It runs the binary where a worker would, in a copy of that directory: never
-// in the original module, which Prepare does not write to. b is the build bin
-// belongs to, for the overlay a test running the go command needs to see the
-// source the binary was built from.
-type NullRunFunc func(b *Build, bin, pkgDir string) error
+// NullRunFunc runs the test binary bin of the package pkg of the build b
+// once, with no mutant selected. It runs the binary where a mutant runs, in
+// a copy of the module: never in the original module, which Prepare does not
+// write to.
+type NullRunFunc func(b *Build, pkg, bin string) error
 
-// nullFailed prefixes the reason of a mutant netted by a failing null run.
+// nullFailed prefixes the reason of a candidate netted by a failing null run.
 const nullFailed = "null-mutant run failed: "
 
-// Prepare places the run's mutants in one schema build of mod.
+// Prepare places the candidates in one schema build of the module.
 //
-// The mutants get ids 1..N in the order runnable lists them. Mutants of one
-// package at one operator token form one Site. Each package is loaded with
-// tags and rewritten; every package testPkgs names for a package with a
-// placed site has its test binary built in workDir as BuildAll builds it,
-// within BuildTimeout(buildTimeout, allowance, packages built) -- allowance
-// is the per-mutant compile allowance, which bounds one mutant's compile,
-// not this one build of every package. One with no test files has none,
-// and is no failure: its run passes without reach.
-// Each binary then runs once without a mutant selected through nullRun,
-// given the package's directory in mod -- the original source, which nullRun
-// runs a copy of, as a worker does -- and once more if that fails.
+// The candidates get the ids 1..N in their order. The candidates of one
+// package at one operator, or at one function, form one Site. Each package
+// is loaded with cfg.Tags and rewritten, and each package with a placed site
+// has its test binary built as BuildAll builds it. A package with no test
+// files has none, and is no failure. Each binary then runs once without a
+// mutant through nullRun, and once more if that fails.
 //
-// A mutant is netted when it maps to no operator in the loaded source, when
-// the rewrite drops its site, when testPkgs names no package for its package,
-// when its package's rewritten files cannot be written, or when the build or
-// the second null run of a package testPkgs names for it fails. A netted mutant has a reason and an error log line carrying the
-// reason's first line, cut to 200 bytes; a reason the line cuts is logged
-// whole once per package. Every mutant of runnable ends in exactly one of
-// Placed and Netted. Prepare writes nothing outside workDir, which the caller
-// removes. A relative mod.Root is taken from the working directory. The error
-// is the context's, when it ends first.
-func Prepare(ctx context.Context, mod gomodule.GoModule, workDir, tags string, runnable []mutator.Mutator,
-	testPkgs func(pkg string) []string, allowance, buildTimeout time.Duration, nullRun NullRunFunc,
-) (Plan, error) {
-	return prepare(ctx, mod, workDir, tags, runnable, testPkgs, allowance, buildTimeout, nullRun, buildTest)
+// A candidate is netted when it maps to no site in the loaded source, when
+// the rewrite drops its site, when its package's rewritten files cannot be
+// written, or when the build or the second null run of its package fails.
+// Every candidate ends in exactly one of Placed and Netted. Prepare writes
+// nothing outside cfg.WorkDir. The error is the context's, when it ends
+// first.
+func Prepare(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullRun NullRunFunc) (Plan, error) {
+	return prepare(ctx, cfg, candidates, nullRun, goBuilder{cache: cfg.BuildCache}.build)
 }
 
 // prepare is Prepare with each package's test binary built by build.
-func prepare(ctx context.Context, mod gomodule.GoModule, workDir, tags string, runnable []mutator.Mutator,
-	testPkgs func(pkg string) []string, allowance, buildTimeout time.Duration, nullRun NullRunFunc,
-	build buildFunc,
-) (Plan, error) {
+func prepare(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullRun NullRunFunc, build buildFunc) (Plan, error) {
 	if err := ctx.Err(); err != nil {
 		return Plan{}, err
 	}
-	// mod.Root is relative when the target was; go/packages reports
-	// absolute directories, and every path built here must match them.
-	if root, err := filepath.Abs(mod.Root); err == nil {
-		mod.Root = root
-	}
-	p := &preparer{mod: mod, muts: runnable, reasons: make([]string, len(runnable))}
-	if len(runnable) == 0 {
+	if len(candidates) == 0 {
 		return Plan{}, nil
 	}
-
-	rewritten, placedPkgs := p.rewrite(ctx, tags)
+	p := &preparer{root: cfg.ModRoot, cands: candidates, reasons: make([]string, len(candidates))}
+	rewritten, placedPkgs := p.rewrite(ctx, cfg.Tags)
 	// The loads end early when ctx does, netting what they did not finish.
 	if err := ctx.Err(); err != nil {
 		return Plan{}, err
 	}
 	var plan Plan
-	need := map[string][]string{}
-	var all []string
-	for _, pkg := range placedPkgs {
-		need[pkg] = testPkgs(pkg)
-		all = append(all, need[pkg]...)
-	}
-	slices.Sort(all)
-	all = slices.Compact(all)
-	p.netUnselected(need)
-	if len(all) > 0 {
+	if len(placedPkgs) > 0 {
 		start := time.Now()
-		b, errs := buildAll(ctx, mod.Root, workDir, tags, rewritten, all, BuildTimeout(buildTimeout, allowance, len(all)), build)
-		log.Infof("schemata: built %d packages in %s\n", len(b.Binaries), time.Since(start).Round(time.Millisecond))
+		b, errs := buildAll(ctx, cfg, rewritten, placedPkgs, build)
+		log.Infof("Schemata: built %d test binaries in %s\n", len(b.Binaries), time.Since(start).Round(time.Millisecond))
 		if err := ctx.Err(); err != nil {
 			return Plan{}, err
 		}
@@ -144,39 +127,28 @@ func prepare(ctx context.Context, mod gomodule.GoModule, workDir, tags string, r
 		if err := p.nullCheck(ctx, &b, failed, nullRun); err != nil {
 			return Plan{}, err
 		}
-		p.netFailed(need, failed)
+		p.netFailed(failed)
 		plan.Build = b
 	}
-
-	type pkgReason struct{ pkg, reason string }
-	fullLogged := map[pkgReason]bool{}
-	for i, m := range runnable {
-		if r := p.reasons[i]; r != "" {
-			plan.Netted = append(plan.Netted, NetEntry{Mutator: m, Reason: r})
-			short := shortReason(r)
-			log.Errorf("schemata: %s at %s goes through the per-mutant path: %s\n", m.Type(), m.Position(), short)
-			if k := (pkgReason{m.Pkg(), r}); short != r && !fullLogged[k] {
-				fullLogged[k] = true
-				log.Errorf("schemata: per-mutant path for %s: %s\n", m.Pkg(), r)
-			}
+	for i, r := range p.reasons {
+		if r != "" {
+			plan.Netted = append(plan.Netted, Netted{Index: i, Reason: r})
 
 			continue
 		}
-		plan.Placed = append(plan.Placed, Placed{Mutator: m, ID: i + 1})
-		log.Infof("schemata: id %d = %s %s\n", i+1, m.Position(), m.Type())
+		plan.Placed = append(plan.Placed, Placed{Index: i, ID: i + 1})
 	}
-	log.Infof("schemata: %d mutants placed, %d netted\n", len(plan.Placed), len(plan.Netted))
 
 	return plan, nil
 }
 
 // preparer holds the netting state of one Prepare: reasons[i] is the reason
-// mutant i (id i+1) is netted, "" while it is placed.
+// candidate i (id i+1) is netted, "" while it is placed.
 type preparer struct {
-	mod     gomodule.GoModule
-	muts    []mutator.Mutator
+	root    string
+	cands   []Candidate
 	reasons []string
-	// pkgOf is the import path of each mutant's package, for netFailed.
+	// pkgOf is the import path of the loaded package of each candidate.
 	pkgOf []string
 }
 
@@ -186,38 +158,28 @@ func (p *preparer) net(i int, reason string) {
 	}
 }
 
-// file is the absolute path of mutant i's file.
-func (p *preparer) file(i int) string {
-	name := p.muts[i].Position().Filename
-	if filepath.IsAbs(name) {
-		return filepath.Clean(name)
-	}
-
-	return filepath.Join(p.mod.Root, p.mod.CallingDir, name)
-}
-
-// rewrite loads the mutants' packages and rewrites each, netting what it
+// rewrite loads the candidates' packages and rewrites each, netting what it
 // cannot place. It returns the rewritten files by import path and the
-// import paths of the packages with a placed site, in stream order.
+// import paths of the packages with a placed site, in candidate order.
 func (p *preparer) rewrite(ctx context.Context, tags string) (map[string]map[string][]byte, []string) {
-	p.pkgOf = make([]string, len(p.muts))
-	dirs := make([]string, len(p.muts))
+	p.pkgOf = make([]string, len(p.cands))
+	dirs := make([]string, len(p.cands))
 	var patterns []string
-	for i := range p.muts {
-		dirs[i] = filepath.Dir(p.file(i))
+	for i, c := range p.cands {
+		dirs[i] = filepath.Dir(filepath.Clean(c.File))
 		// A directory outside the module root cannot be loaded as one of its
-		// packages; its mutants alone take the per-mutant path.
-		pattern, ok := loadPattern(p.mod.Root, dirs[i])
+		// packages; its candidates alone are netted.
+		pattern, ok := loadPattern(p.root, dirs[i])
 		if !ok {
-			p.net(i, fmt.Sprintf("schemata: %s is not under the module root %s", dirs[i], p.mod.Root))
+			p.net(i, fmt.Sprintf("schemata: %s is not under the module root %s", dirs[i], p.root))
 
 			continue
 		}
 		patterns = append(patterns, pattern)
 	}
-	pkgs, err := loadPackages(ctx, p.mod.Root, tags, patterns)
+	pkgs, err := loadPackages(ctx, p.root, tags, patterns)
 	if err != nil {
-		for i := range p.muts {
+		for i := range p.cands {
 			p.net(i, err.Error())
 		}
 
@@ -232,13 +194,16 @@ func (p *preparer) rewrite(ctx context.Context, tags string) (map[string]map[str
 	}
 	var order []*packages.Package
 	groups := map[*packages.Package][]int{}
-	for i, m := range p.muts {
+	for i, c := range p.cands {
+		if p.reasons[i] != "" {
+			continue
+		}
 		lp := byDir[dirs[i]]
 		switch {
 		case lp == nil:
-			p.net(i, fmt.Sprintf("schemata: no package loaded from %s", dirs[i]))
-		case lp.PkgPath != m.Pkg():
-			p.net(i, fmt.Sprintf("schemata: package %s loads as %s", m.Pkg(), lp.PkgPath))
+			p.net(i, "schemata: no package loaded from "+dirs[i])
+		case lp.PkgPath != c.Pkg:
+			p.net(i, fmt.Sprintf("schemata: package %s loads as %s", c.Pkg, lp.PkgPath))
 		case len(lp.Errors) > 0:
 			p.net(i, fmt.Sprintf("schemata: load %s: %v", lp.PkgPath, lp.Errors[0]))
 		default:
@@ -269,27 +234,17 @@ func (p *preparer) rewrite(ctx context.Context, tags string) (map[string]map[str
 	return rewritten, placedPkgs
 }
 
-// tokenKey is where an operator token sits.
+// tokenKey is where a site's token sits, by physical position.
 type tokenKey struct {
 	file         string
 	line, column int
 }
 
-// sites maps the mutants idx of lp to the operator nodes of its syntax, one
-// Site per token, in stream order; a mutant at no operator is netted.
-func (p *preparer) sites(lp *packages.Package, idx []int) []Site {
-	type op struct {
-		node ast.Node
-		tok  token.Token
-	}
-	// ops is keyed by adjusted position, which is how the engine names a
-	// mutant. An operator a line directive moves (adjusted and raw positions
-	// differ) is never placed, and it poisons its adjusted key: a mutant
-	// there may be that operator's or the one whose raw position the key
-	// names, and the two cannot be told apart.
-	ops := map[tokenKey]op{}
-	moved := map[tokenKey]bool{}
-	for _, f := range lp.Syntax {
+// siteNodes returns the node and the token of each operator, and of each
+// function declaration with a body, of the files, by physical position.
+func siteNodes(fset *token.FileSet, files []*ast.File) map[tokenKey]Site {
+	nodes := map[tokenKey]Site{}
+	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
 			var pos token.Pos
 			var tok token.Token
@@ -304,45 +259,49 @@ func (p *preparer) sites(lp *packages.Package, idx []int) []Site {
 				pos, tok = n.TokPos, n.Tok
 			case *ast.BranchStmt:
 				pos, tok = n.TokPos, n.Tok
+			case *ast.FuncDecl:
+				if n.Body == nil {
+					return true
+				}
+				pos, tok = n.Pos(), token.FUNC
 			default:
 				return true
 			}
-			at, raw := lp.Fset.PositionFor(pos, true), lp.Fset.PositionFor(pos, false)
-			k := tokenKey{filepath.Clean(at.Filename), at.Line, at.Column}
-			if at != raw {
-				moved[k] = true
-			} else {
-				ops[k] = op{n, tok}
-			}
+			at := fset.PositionFor(pos, false)
+			nodes[tokenKey{filepath.Clean(at.Filename), at.Line, at.Column}] = Site{Node: n, Tok: tok}
 
 			return true
 		})
 	}
 
+	return nodes
+}
+
+// sites maps the candidates idx of lp to the sites of its syntax, one Site
+// per token, in candidate order; a candidate at no site of its token is
+// netted.
+func (p *preparer) sites(lp *packages.Package, idx []int) []Site {
+	nodes := siteNodes(lp.Fset, lp.Syntax)
 	var sites []Site
 	at := map[tokenKey]int{}
 	for _, i := range idx {
-		pos := p.muts[i].Position()
-		k := tokenKey{p.file(i), pos.Line, pos.Column}
-		if moved[k] {
-			p.net(i, fmt.Sprintf("schemata: a line directive moves an operator to %s:%d:%d", k.file, k.line, k.column))
+		c := p.cands[i]
+		k := tokenKey{filepath.Clean(c.File), c.Line, c.Column}
+		n, ok := nodes[k]
+		if !ok || n.Tok != c.Tok {
+			p.net(i, fmt.Sprintf("schemata: no %s site at %s:%d:%d in the loaded source", c.Tok, k.file, k.line, k.column))
 
 			continue
 		}
-		o, ok := ops[k]
-		if !ok {
-			p.net(i, fmt.Sprintf("schemata: no mutation site at %s:%d:%d in the loaded source", k.file, k.line, k.column))
-
-			continue
-		}
-		mu := Mutant{ID: i + 1, Type: p.muts[i].Type()}
+		mu := Mutant{ID: i + 1, Edit: c.Edit}
 		if s, ok := at[k]; ok {
 			sites[s].Muts = append(sites[s].Muts, mu)
 
 			continue
 		}
 		at[k] = len(sites)
-		sites = append(sites, Site{Node: o.node, Tok: o.tok, Muts: []Mutant{mu}})
+		n.Muts = []Mutant{mu}
+		sites = append(sites, n)
 	}
 
 	return sites
@@ -355,17 +314,14 @@ func (p *preparer) nullCheck(ctx context.Context, b *Build, failed map[string]st
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		dir, ok := p.mod.PackageDir(p.mod.Root, pkg)
-		if !ok {
-			failed[pkg] = fmt.Sprintf("schemata: %s is not a package of module %s", pkg, p.mod.Name)
-
-			continue
-		}
 		bin := b.Binaries[pkg]
-		if nullRun(b, bin, dir) == nil {
+		if nullRun(b, pkg, bin) == nil {
 			continue
 		}
-		if err := nullRun(b, bin, dir); err != nil {
+		if err := nullRun(b, pkg, bin); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			failed[pkg] = nullFailed + firstLine(err)
 		}
 	}
@@ -373,36 +329,13 @@ func (p *preparer) nullCheck(ctx context.Context, b *Build, failed map[string]st
 	return nil
 }
 
-// noTestPackage is the reason a mutant is netted when its package's mutants
-// select no test package: what to run then is the per-mutant path's to decide.
-const noTestPackage = "no test package selected"
-
-// netUnselected nets every still-placed mutant whose package's mutants select
-// no test package.
-func (p *preparer) netUnselected(need map[string][]string) {
-	for i := range p.muts {
-		if pkg := p.pkgOf[i]; pkg != "" && len(need[pkg]) == 0 {
-			p.net(i, noTestPackage)
-		}
-	}
-}
-
-// netFailed nets every still-placed mutant whose own package, or a package
-// need lists for it, failed. The own package counts even when need does not
-// list it: BuildAll records a failure to write a package's rewritten files
-// under that package, and then no binary compiles its mutants in.
-func (p *preparer) netFailed(need map[string][]string, failed map[string]string) {
-	for i := range p.muts {
-		if p.reasons[i] != "" {
-			continue
-		}
-		own := p.pkgOf[i]
-		for _, pkg := range append([]string{own}, need[own]...) {
-			if r, ok := failed[pkg]; ok {
-				p.net(i, r)
-
-				break
-			}
+// netFailed nets every still-placed candidate whose package failed.
+// BuildAll records a failure to write a package's rewritten files under
+// that package too, and then no binary compiles its mutants in.
+func (p *preparer) netFailed(failed map[string]string) {
+	for i := range p.cands {
+		if r, ok := failed[p.pkgOf[i]]; ok && p.reasons[i] == "" {
+			p.net(i, r)
 		}
 	}
 }
@@ -441,25 +374,6 @@ func loadPackages(ctx context.Context, modRoot, tags string, patterns []string) 
 	}
 
 	return pkgs, nil
-}
-
-// shortReasonLimit bounds, in bytes, the reason a netted mutant's log line
-// carries: a build failure's reason holds the compiler's whole output.
-const shortReasonLimit = 200
-
-// shortReason is the first line of reason, cut to at most shortReasonLimit
-// bytes without splitting a character.
-func shortReason(reason string) string {
-	short, _, _ := strings.Cut(reason, "\n")
-	if len(short) <= shortReasonLimit {
-		return short
-	}
-	short = short[:shortReasonLimit]
-	for len(short) > 0 && !utf8.ValidString(short) {
-		short = short[:len(short)-1]
-	}
-
-	return short
 }
 
 // firstLine is the first non-empty line of err's message.

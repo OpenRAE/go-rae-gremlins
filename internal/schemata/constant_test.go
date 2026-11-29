@@ -29,14 +29,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/go-gremlins/gremlins/internal/engine"
-	"github.com/go-gremlins/gremlins/internal/mutator"
-	"github.com/go-gremlins/gremlins/internal/schemata"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
 // fixtureImporter resolves the fixture's own packages before the standard
@@ -144,15 +141,15 @@ func TestConstantFormsBehave(t *testing.T) {
 			members = []schemata.Site{e.Site}
 		}
 		for _, s := range members {
-			tn, ok := engine.NewTokenNode(s.Node)
+			_, _, pos, _, ok := fixtureTypes(s.Node)
 			if !ok {
-				t.Fatalf("site %T is not a token node", s.Node)
+				t.Fatalf("site %T is not an operator node", s.Node)
 			}
-			line := fset.Position(tn.TokPos).Line
+			line := fset.Position(pos).Line
 			if !errors.Is(e.Err, schemata.ErrUnsupported) || want[line] != s.Tok.String() {
 				t.Errorf("line %d: %s site refused: %v", line, s.Tok, e.Err)
 			}
-			refused[tn.TokPos] = true
+			refused[pos] = true
 			refusedLines[line] = true
 		}
 	}
@@ -183,35 +180,24 @@ func TestConstantFormsBehave(t *testing.T) {
 
 	t.Run("id0", func(t *testing.T) {
 		t.Parallel()
-		reach := filepath.Join(t.TempDir(), "reached")
-		if got := runFixture(t, schemaBin, "GREMLINS_REACHED="+reach); !bytes.Equal(got, orig) {
+		if got := runFixture(t, schemaBin); !bytes.Equal(got, orig) {
 			t.Errorf("schema without a mutant printed\n%s\nthe original printed\n%s", got, orig)
-		}
-		if _, err := os.Stat(reach); err == nil {
-			t.Error("reach file written with no mutant active")
 		}
 	})
 	for _, p := range plain {
 		name := fmt.Sprintf("id%d_%s_%s_line%d", p.id, p.mt, p.tok, fset.Position(p.pos).Line)
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			reach := filepath.Join(t.TempDir(), "reached")
-			got := runFixture(t, schemaBin, "GREMLINS_MUTANT="+strconv.Itoa(p.id), "GREMLINS_REACHED="+reach)
-			_, statErr := os.Stat(reach)
+			got := runFixture(t, schemaBin, "GREMLINS_MUTANT="+strconv.Itoa(p.id))
 			if refused[p.pos] {
-				if !bytes.Equal(got, orig) || statErr == nil {
-					t.Errorf("refused site's mutant %d changed the schema (reached: %v):\n%s", p.id, statErr == nil, got)
+				if !bytes.Equal(got, orig) {
+					t.Errorf("refused site's mutant %d changed the schema:\n%s", p.id, got)
 				}
 
 				return
 			}
-			to, ok := engine.TokenMutation(p.mt, p.tok)
-			if !ok {
-				t.Fatalf("engine has no %s mutation for %s", p.mt, p.tok)
-			}
-			off := fset.Position(p.pos).Offset
 			mutated := maps.Clone(module)
-			mutated["app/app.go"] = slices.Concat(src[:off:off], []byte(to.String()), src[off+len(p.tok.String()):])
+			mutated["app/app.go"] = p.apply(fset, src)
 			want := runFixture(t, buildApp(t, mutated))
 			if bytes.Equal(want, orig) {
 				t.Errorf("plain mutant %d prints what the original prints: the fixture does not observe it", p.id)
@@ -219,30 +205,7 @@ func TestConstantFormsBehave(t *testing.T) {
 			if !bytes.Equal(got, want) {
 				t.Errorf("schema with mutant %d printed\n%s\nthe plain mutant printed\n%s", p.id, got, want)
 			}
-			if statErr != nil {
-				t.Errorf("reach file missing: %v", statErr)
-			}
 		})
-	}
-}
-
-// TestConstMutationsMatchEngine holds the folding table of the constant
-// forms to the engine's: for every default mutator and every token, both
-// rewrite it to the same token, or neither applies. ++ and -- are
-// statements, never constant, and have no folding entry.
-func TestConstMutationsMatchEngine(t *testing.T) {
-	t.Parallel()
-	for _, mt := range formsMutators {
-		for tok := token.ILLEGAL; tok <= token.TILDE; tok++ {
-			if tok == token.INC || tok == token.DEC {
-				continue
-			}
-			want, wok := engine.TokenMutation(mt, tok)
-			got, gok := schemata.ConstMutation(mt, tok)
-			if got != want || gok != wok {
-				t.Errorf("%s %s: folding rewrites to %s (%v), engine to %s (%v)", mt, tok, got, gok, want, wok)
-			}
-		}
 	}
 }
 
@@ -269,12 +232,12 @@ func TestRenderRefusesAMultiLineWitness(t *testing.T) {
 			t.Parallel()
 			src := []byte(head + tc.body)
 			fset := token.NewFileSet()
-			f, info := typeCheck(t, fset, "p.go", src)
+			f, info := typeCheck(t, fset, pkgFile, src)
 			var sites []schemata.Site
 			ast.Inspect(f, func(n ast.Node) bool {
 				if be, ok := n.(*ast.BinaryExpr); ok && be.Op == token.MUL {
 					sites = append(sites, schemata.Site{Node: be, Tok: be.Op,
-						Muts: []schemata.Mutant{{ID: 1, Type: mutator.ArithmeticBase}}})
+						Muts: []schemata.Mutant{fixtureMutant(1, arithmeticBase, token.MUL, false)}})
 				}
 
 				return true

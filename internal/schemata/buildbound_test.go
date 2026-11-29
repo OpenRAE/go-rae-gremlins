@@ -27,19 +27,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-gremlins/gremlins/internal/gomodule"
-	"github.com/go-gremlins/gremlins/internal/schemata"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
-// twoPkgsModule is the twopkgs fixture as the engine sees it.
-func twoPkgsModule(t *testing.T) gomodule.GoModule {
+// twoPkgsModule is the twopkgs fixture.
+func twoPkgsModule(t *testing.T) fixtureModule {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("testdata", "twopkgs"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	return gomodule.GoModule{Name: "twopkgs", Root: root, CallingDir: "."}
+	return fixtureModule{name: "twopkgs", root: root}
 }
 
 // fakeBuilds is a build seam that records how often each package was built,
@@ -73,7 +72,7 @@ func (f *fakeBuilds) build(ctx context.Context, dir, goTmp, overlay, bin, tags, 
 		return err
 	}
 
-	return schemata.BuildTest(ctx, dir, goTmp, overlay, bin, tags, pkg)
+	return schemata.BuildTest("")(ctx, dir, goTmp, overlay, bin, tags, pkg)
 }
 
 func (f *fakeBuilds) callsOf(pkg string) int {
@@ -95,25 +94,23 @@ func slowFor(ctx context.Context, pkg string, d time.Duration) error {
 }
 
 // TestPrepareSlowBuildPlacesEveryMutant builds the twopkgs fixture with each
-// package's build taking far longer than the per-mutant compile allowance,
-// and requires every mutant placed: the per-mutant allowance bounds a
-// mutant's compile, not the one schema build of the whole run.
+// package's build taking a long time within the bound of the build, and
+// requires every mutant placed.
 func TestPrepareSlowBuildPlacesEveryMutant(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
-	in := streamMutants(t, mod)
-	const allowance = 20 * time.Millisecond
+	c := streamCandidates(t, mod)
 	f := &fakeBuilds{realOnNil: true, answer: func(ctx context.Context, pkg string, _ int) error {
-		return slowFor(ctx, pkg, 10*allowance)
+		return slowFor(ctx, pkg, 200*time.Millisecond)
 	}}
-	runs := &nullRuns{}
-	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, allowance, 0, runs.run, f.build)
+	runs := &nullRuns{mod: mod}
+	plan, err := schemata.PrepareWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", time.Minute), c.in, runs.run, f.build)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkAccounting(t, in, plan)
-	if len(plan.Netted) != 0 || len(plan.Placed) != len(in) {
-		t.Errorf("placed %d, netted %d (%v); want all %d placed", len(plan.Placed), len(plan.Netted), byPkg(plan).reasons, len(in))
+	checkAccounting(t, c.in, plan)
+	if len(plan.Netted) != 0 || len(plan.Placed) != len(c.in) {
+		t.Errorf("placed %d, netted %d (%v); want all %d placed", len(plan.Placed), len(plan.Netted), byPkg(c, plan).reasons, len(c.in))
 	}
 }
 
@@ -131,7 +128,7 @@ func TestBuildAllRetriesACutOffBuild(t *testing.T) {
 	for name, first := range cutOff {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const pkg = "twopkgs/ok"
+			const pkg = okPkg
 			f := &fakeBuilds{realOnNil: true, answer: func(_ context.Context, _ string, call int) error {
 				if call == 1 {
 					return first
@@ -139,7 +136,7 @@ func TestBuildAllRetriesACutOffBuild(t *testing.T) {
 
 				return nil
 			}}
-			b, errs := schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, f.build)
+			b, errs := schemata.BuildAllWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", time.Minute), nil, []string{pkg}, f.build)
 			if errs[pkg] != nil || b.Binaries[pkg] == "" {
 				t.Errorf("binary %q, error %v; want the retry to build it", b.Binaries[pkg], errs[pkg])
 			}
@@ -156,11 +153,11 @@ func TestBuildAllRetriesACutOffBuild(t *testing.T) {
 func TestBuildAllDoesNotRetryACompileError(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
-	const pkg = "twopkgs/ok"
+	const pkg = okPkg
 	f := &fakeBuilds{answer: func(context.Context, string, int) error {
 		return errors.New("schemata: build twopkgs/ok: exit status 1\n# twopkgs/ok\n./ok.go:4:40: undefined: x")
 	}}
-	_, errs := schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, f.build)
+	_, errs := schemata.BuildAllWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", time.Minute), nil, []string{pkg}, f.build)
 	if c := f.callsOf(pkg); c != 1 {
 		t.Errorf("built %d times, want once", c)
 	}
@@ -179,16 +176,16 @@ func TestBuildAllDoesNotRetryACompileError(t *testing.T) {
 func TestPrepareNetsABuildThatTimesOutTwice(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
-	in := streamMutants(t, mod)
+	c := streamCandidates(t, mod)
 	f := &fakeBuilds{answer: func(ctx context.Context, pkg string, _ int) error {
 		return slowFor(ctx, pkg, time.Hour)
 	}}
-	runs := &nullRuns{}
-	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, time.Minute, 50*time.Millisecond, runs.run, f.build)
+	runs := &nullRuns{mod: mod}
+	plan, err := schemata.PrepareWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", 50*time.Millisecond), c.in, runs.run, f.build)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkAccounting(t, in, plan)
+	checkAccounting(t, c.in, plan)
 	if len(plan.Placed) != 0 {
 		t.Errorf("placed %d, want none", len(plan.Placed))
 	}
@@ -201,7 +198,7 @@ func TestPrepareNetsABuildThatTimesOutTwice(t *testing.T) {
 			t.Errorf("reason %q lost the build's error", n.Reason)
 		}
 	}
-	for _, pkg := range []string{"twopkgs/ok", "twopkgs/bad"} {
+	for _, pkg := range []string{okPkg, badPkg} {
 		if c := f.callsOf(pkg); c != 2 {
 			t.Errorf("%s built %d times, want 2", pkg, c)
 		}
@@ -213,11 +210,11 @@ func TestPrepareNetsABuildThatTimesOutTwice(t *testing.T) {
 func TestBuildAllNetsAKilledBuildThatFailsAgain(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
-	const pkg = "twopkgs/ok"
+	const pkg = okPkg
 	f := &fakeBuilds{answer: func(context.Context, string, int) error {
 		return errors.New("schemata: build twopkgs/ok: exit status 1\ncompile: signal: killed")
 	}}
-	_, errs := schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, f.build)
+	_, errs := schemata.BuildAllWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", time.Minute), nil, []string{pkg}, f.build)
 	if c := f.callsOf(pkg); c != 2 {
 		t.Errorf("built %d times, want 2", c)
 	}
@@ -238,14 +235,16 @@ func TestBuildAllRetriesAtHalfParallelism(t *testing.T) {
 		pkgs = append(pkgs, fmt.Sprintf("twopkgs/p%d", i))
 	}
 	f := &fakeBuilds{answer: func(ctx context.Context, pkg string, call int) error {
-		_ = slowFor(ctx, pkg, 20*time.Millisecond)
+		if err := slowFor(ctx, pkg, 20*time.Millisecond); err != nil {
+			return err
+		}
 		if call == 1 {
 			return context.DeadlineExceeded
 		}
 
 		return errors.New("exit status 1\nno such package")
 	}}
-	schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, pkgs, time.Minute, f.build)
+	schemata.BuildAllWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", time.Minute), nil, pkgs, f.build)
 	if got, want := f.maxRunning[2], max(1, runtime.NumCPU()/2); got > want {
 		t.Errorf("%d retries ran at once, want at most %d", got, want)
 	}
@@ -261,7 +260,7 @@ func TestBuildAllRetriesAtHalfParallelism(t *testing.T) {
 func TestBuildAllDoesNotRetryWhenTheRunEnds(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
-	const pkg = "twopkgs/ok"
+	const pkg = okPkg
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &fakeBuilds{answer: func(context.Context, string, int) error {
@@ -269,7 +268,7 @@ func TestBuildAllDoesNotRetryWhenTheRunEnds(t *testing.T) {
 
 		return fmt.Errorf("schemata: build %s: %w", pkg, context.Canceled)
 	}}
-	_, errs := schemata.BuildAllWith(ctx, mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, f.build)
+	_, errs := schemata.BuildAllWith(ctx, cfgFor(mod.root, t.TempDir(), "", time.Minute), nil, []string{pkg}, f.build)
 	if c := f.callsOf(pkg); c != 1 {
 		t.Errorf("built %d times, want once", c)
 	}
@@ -283,7 +282,7 @@ func TestBuildAllDoesNotRetryWhenTheRunEnds(t *testing.T) {
 func TestBuildAllKeepsTheRunsErrorWhenItEndsDuringTheRetry(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
-	const pkg = "twopkgs/ok"
+	const pkg = okPkg
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &fakeBuilds{answer: func(_ context.Context, _ string, call int) error {
@@ -294,36 +293,12 @@ func TestBuildAllKeepsTheRunsErrorWhenItEndsDuringTheRetry(t *testing.T) {
 
 		return fmt.Errorf("schemata: build %s: %w", pkg, context.Canceled)
 	}}
-	_, errs := schemata.BuildAllWith(ctx, mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, f.build)
+	_, errs := schemata.BuildAllWith(ctx, cfgFor(mod.root, t.TempDir(), "", time.Minute), nil, []string{pkg}, f.build)
 	if c := f.callsOf(pkg); c != 2 {
 		t.Errorf("built %d times, want 2", c)
 	}
 	if !errors.Is(errs[pkg], context.Canceled) || strings.Contains(fmt.Sprint(errs[pkg]), "timed out") {
 		t.Errorf("error %v, want the run's cancellation as it is", errs[pkg])
-	}
-}
-
-// TestBuildTimeout derives the bound on the whole schema build: the
-// configured value when there is one, otherwise the per-mutant compile
-// allowance for each package built, but never under ten minutes.
-func TestBuildTimeout(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		configured, allowance time.Duration
-		pkgs                  int
-		want                  time.Duration
-	}{
-		{0, 2 * time.Minute, 1, 10 * time.Minute},
-		{0, 2 * time.Minute, 5, 10 * time.Minute},
-		{0, 2 * time.Minute, 6, 12 * time.Minute},
-		{0, 2 * time.Minute, 40, 80 * time.Minute},
-		{0, time.Millisecond, 3, 10 * time.Minute},
-		{3 * time.Minute, 2 * time.Minute, 40, 3 * time.Minute},
-		{time.Millisecond, 2 * time.Minute, 1, time.Millisecond},
-	} {
-		if got := schemata.BuildTimeout(tc.configured, tc.allowance, tc.pkgs); got != tc.want {
-			t.Errorf("BuildTimeout(%s, %s, %d) = %s, want %s", tc.configured, tc.allowance, tc.pkgs, got, tc.want)
-		}
 	}
 }
 

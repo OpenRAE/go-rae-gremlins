@@ -36,9 +36,22 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"github.com/go-gremlins/gremlins/internal/mutator"
-	"github.com/go-gremlins/gremlins/internal/schemata"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
+
+// cfgFor returns the build configuration of the module at modRoot, with a
+// copy of the module in a new temporary directory, as the engine gives one.
+func cfgFor(modRoot, workDir, tags string, timeout time.Duration) schemata.BuildConfig {
+	copyDir, err := os.MkdirTemp("", "schemata-copy-*")
+	if err == nil {
+		err = os.CopyFS(copyDir, os.DirFS(modRoot))
+	}
+	if err != nil {
+		panic(err)
+	}
+
+	return schemata.BuildConfig{ModRoot: modRoot, CopyDir: copyDir, WorkDir: workDir, Tags: tags, Timeout: timeout}
+}
 
 // loadPkg loads the package pattern of the fixture module dir the way the
 // engine will hand it to RewritePackage.
@@ -179,53 +192,53 @@ func TestRewritePackage(t *testing.T) {
 		want         want
 	}{
 		"all_placed": {
-			dir: "testdata/twopkgs", pattern: "./ok",
-			want: want{placed: []token.Token{token.ADD}, helper: "zz__gremlins_schema.go"},
+			dir: twoPkgsDir, pattern: okPattern,
+			want: want{placed: []token.Token{token.ADD}, helper: gremlinsHelper},
 		},
 		"prefix_taken_by_a_test_file": {
 			dir: "testdata/prefixclash", pattern: ".",
 			want: want{placed: []token.Token{token.ADD, token.LSS}, helper: "zz__gremlins2_schema.go"},
 		},
 		"nested_site_that_does_not_type_check_is_dropped_alone": {
-			dir: "testdata/twopkgs", pattern: "./bad", factory: breakTok(token.MUL),
+			dir: twoPkgsDir, pattern: badPattern, factory: breakTok(token.MUL),
 			want: want{
-				placed: []token.Token{token.ADD, token.LSS}, helper: "zz__gremlins_schema.go",
-				dropped: []token.Token{token.MUL}, reason: "undefined: _gremlinsNope",
+				placed: []token.Token{token.ADD, token.LSS}, helper: gremlinsHelper,
+				dropped: []token.Token{token.MUL}, reason: undefinedNope,
 			},
 		},
 		"outer_site_that_does_not_type_check_is_dropped_alone": {
-			dir: "testdata/twopkgs", pattern: "./bad", factory: breakTok(token.ADD),
+			dir: twoPkgsDir, pattern: badPattern, factory: breakTok(token.ADD),
 			want: want{
-				placed: []token.Token{token.MUL, token.LSS}, helper: "zz__gremlins_schema.go",
-				dropped: []token.Token{token.ADD}, reason: "undefined: _gremlinsNope",
+				placed: []token.Token{token.MUL, token.LSS}, helper: gremlinsHelper,
+				dropped: []token.Token{token.ADD}, reason: undefinedNope,
 			},
 		},
 		// The error is the outer site's; it is reported inside the nested
 		// site's text, which is dropped first and restored once the outer
 		// site is dropped.
 		"nested_site_blamed_for_its_parents_error_is_retried": {
-			dir: "testdata/twopkgs", pattern: "./bad", factory: blameChild(token.ADD),
+			dir: twoPkgsDir, pattern: badPattern, factory: blameChild(token.ADD),
 			want: want{
-				placed: []token.Token{token.MUL, token.LSS}, helper: "zz__gremlins_schema.go",
+				placed: []token.Token{token.MUL, token.LSS}, helper: gremlinsHelper,
 				dropped: []token.Token{token.ADD}, reason: "cannot use",
 			},
 		},
 		"refused_site_is_dropped_with_its_error": {
-			dir: "testdata/twopkgs", pattern: "./bad", factory: refuseTok(token.LSS),
+			dir: twoPkgsDir, pattern: badPattern, factory: refuseTok(token.LSS),
 			want: want{
-				placed: []token.Token{token.ADD, token.MUL}, helper: "zz__gremlins_schema.go",
+				placed: []token.Token{token.ADD, token.MUL}, helper: gremlinsHelper,
 				dropped: []token.Token{token.LSS}, reason: schemata.ErrUnsupported.Error(),
 			},
 		},
 		"unattributable_error_drops_package": {
-			dir: "testdata/twopkgs", pattern: "./bad", factory: brokenHelper,
+			dir: twoPkgsDir, pattern: badPattern, factory: brokenHelper,
 			want: want{
 				dropped: []token.Token{token.ADD, token.MUL, token.LSS},
-				reason:  "unattributable type error: ",
+				reason:  unattributable,
 			},
 		},
 		"module_go_version_below_1_21": {
-			dir: "testdata/oldgo", pattern: ".",
+			dir: oldGoDir, pattern: ".",
 			want: want{dropped: []token.Token{token.ADD}, reason: "module go version < 1.21"},
 		},
 	}
@@ -337,15 +350,18 @@ func checkOverlay(t *testing.T, dir string, files map[string][]byte) {
 }
 
 // mutantID returns the id of the mutant of type mt at the site with token tok.
-func mutantID(t *testing.T, sites []schemata.Site, tok token.Token, mt mutator.Type) int {
+func mutantID(t *testing.T, sites []schemata.Site, tok token.Token, mt mutation) int {
 	t.Helper()
 	for _, s := range sites {
 		if s.Tok != tok {
 			continue
 		}
 		for _, m := range s.Muts {
-			if m.Type == mt {
-				return m.ID
+			for _, unary := range []bool{false, true} {
+				if e, ok := fixtureEdit(mt, tok, unary); ok && slices.Equal(e.Values, m.Edit.Values) &&
+					e.Kind == m.Edit.Kind && e.To == m.Edit.To {
+					return m.ID
+				}
 			}
 		}
 	}
@@ -361,7 +377,7 @@ func runTestBinary(t *testing.T, bin, dir string, id int) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-test.timeout=50s")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GREMLINS_MUTANT="+strconv.Itoa(id), "GREMLINS_REACHED=")
+	cmd.Env = append(os.Environ(), "GREMLINS_MUTANT="+strconv.Itoa(id))
 
 	return cmd.CombinedOutput()
 }
@@ -386,10 +402,10 @@ func TestBuildAll(t *testing.T) {
 			pkgs: []pkgCase{{pattern: ".", importPath: "prefixclash", addTok: true}},
 		},
 		"one_package_fails_build": {
-			dir: "testdata/twopkgs",
+			dir: twoPkgsDir,
 			pkgs: []pkgCase{
-				{pattern: "./ok", importPath: "twopkgs/ok", addTok: true},
-				{pattern: "./bad", importPath: "twopkgs/bad", broken: []byte("package bad\n\nfunc F() int { return undefined }\n"), wantErr: true},
+				{pattern: okPattern, importPath: okPkg, addTok: true},
+				{pattern: badPattern, importPath: badPkg, broken: []byte("package bad\n\nfunc F() int { return undefined }\n"), wantErr: true},
 			},
 		},
 	}
@@ -417,7 +433,7 @@ func TestBuildAll(t *testing.T) {
 						t.Fatalf("%s: sites dropped: %v", p.importPath, dropped)
 					}
 					if p.addTok {
-						ids[p.importPath] = mutantID(t, sites, token.ADD, mutator.ArithmeticBase)
+						ids[p.importPath] = mutantID(t, sites, token.ADD, arithmeticBase)
 					}
 				}
 				rewritten[p.importPath] = files
@@ -431,7 +447,7 @@ func TestBuildAll(t *testing.T) {
 			}
 			before := snapshot(t, modRoot)
 
-			b, errs := schemata.BuildAll(context.Background(), modRoot, t.TempDir(), "", rewritten, testPkgs, 5*time.Minute)
+			b, errs := schemata.BuildAll(context.Background(), cfgFor(modRoot, t.TempDir(), "", 5*time.Minute), rewritten, testPkgs)
 
 			if after := snapshot(t, modRoot); !maps.Equal(before, after) {
 				t.Error("BuildAll changed the original module")
@@ -494,11 +510,11 @@ func snapshot(t *testing.T, dir string) map[string]string {
 // does not exist.
 func TestBuildAllReportsMissingTestFiles(t *testing.T) {
 	t.Parallel()
-	modRoot, err := filepath.Abs("testdata/oldgo")
+	modRoot, err := filepath.Abs(oldGoDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, errs := schemata.BuildAll(context.Background(), modRoot, t.TempDir(), "", nil, []string{"oldgo"}, 5*time.Minute)
+	b, errs := schemata.BuildAll(context.Background(), cfgFor(modRoot, t.TempDir(), "", 5*time.Minute), nil, []string{"oldgo"})
 	if _, ok := b.Binaries["oldgo"]; ok || errs["oldgo"] != nil || !b.NoTests["oldgo"] {
 		t.Errorf("binary %v, error %v, NoTests %v; want oldgo recorded as having no tests", b.Binaries, errs["oldgo"], b.NoTests)
 	}
@@ -526,12 +542,11 @@ func TestBuildAllEmbedsOriginalSourcePaths(t *testing.T) {
 	if len(dropped) > 0 {
 		t.Fatalf("sites dropped: %v", dropped)
 	}
-	b, errs := schemata.BuildAll(context.Background(), modRoot, t.TempDir(), "",
-		map[string]map[string][]byte{"fixture/caller": files}, []string{"fixture/caller"}, 5*time.Minute)
+	b, errs := schemata.BuildAll(context.Background(), cfgFor(modRoot, t.TempDir(), "", 5*time.Minute), map[string]map[string][]byte{"fixture/caller": files}, []string{"fixture/caller"})
 	if err := errs["fixture/caller"]; err != nil {
 		t.Fatal(err)
 	}
-	id := mutantID(t, sites, token.ADD, mutator.ArithmeticBase)
+	id := mutantID(t, sites, token.ADD, arithmeticBase)
 	for name, active := range map[string]int{"no_mutant": 0, "caller_reads_original_source": id} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -546,12 +561,12 @@ func TestBuildAllEmbedsOriginalSourcePaths(t *testing.T) {
 // retry: a timeout already spent fails every package, as timed out.
 func TestBuildAllHonoursTimeout(t *testing.T) {
 	t.Parallel()
-	modRoot, err := filepath.Abs("testdata/twopkgs")
+	modRoot, err := filepath.Abs(twoPkgsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, errs := schemata.BuildAll(context.Background(), modRoot, t.TempDir(), "", nil, []string{"twopkgs/ok", "twopkgs/bad"}, time.Nanosecond)
-	for _, p := range []string{"twopkgs/ok", "twopkgs/bad"} {
+	_, errs := schemata.BuildAll(context.Background(), cfgFor(modRoot, t.TempDir(), "", time.Nanosecond), nil, []string{okPkg, badPkg})
+	for _, p := range []string{okPkg, badPkg} {
 		if !errors.Is(errs[p], context.DeadlineExceeded) {
 			t.Errorf("%s: error %v, want the deadline", p, errs[p])
 		}
@@ -592,10 +607,10 @@ func TestRewritePackageGoVersionFromTheLoadedModule(t *testing.T) {
 		moduleGoVer  string // overrides the loaded Module.GoVersion, if set
 		wantDropped  string // the reason every site is dropped with, or "" when placed
 	}{
-		"loaded_old_module":            {dir: "testdata/oldgo", pattern: ".", wantDropped: "module go version < 1.21 (go 1.20)"},
-		"loaded_current_module":        {dir: "testdata/twopkgs", pattern: "./ok"},
-		"module_version_beats_go_mod":  {dir: "testdata/twopkgs", pattern: "./ok", moduleGoVer: "1.20", wantDropped: "module go version < 1.21 (go 1.20)"},
-		"module_version_beats_old_mod": {dir: "testdata/oldgo", pattern: ".", moduleGoVer: "1.22"},
+		"loaded_old_module":            {dir: oldGoDir, pattern: ".", wantDropped: "module go version < 1.21 (go 1.20)"},
+		"loaded_current_module":        {dir: twoPkgsDir, pattern: okPattern},
+		"module_version_beats_go_mod":  {dir: twoPkgsDir, pattern: okPattern, moduleGoVer: "1.20", wantDropped: "module go version < 1.21 (go 1.20)"},
+		"module_version_beats_old_mod": {dir: oldGoDir, pattern: ".", moduleGoVer: "1.22"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -3,8 +3,10 @@
 This explanation describes how the engine finds and applies mutations.
 
 Issue 20 introduced this design. The [preflight](mutation-registry-preflight.md) records its boundaries and evidence obligations.
+
 Issue 222 added the eligibility checks and the operand facts. [ADR 0011](../adr/0011-mutant-eligibility-type-information.md) records that decision.
 Issue 2 added the function candidates of the Descartes types. [ADR 0012](../adr/0012-descartes-extreme-mutation.md) records that decision.
+Issue 241 added the edit of each spec for the schema build. [ADR 0013](../adr/0013-mutant-schemata.md) records that decision.
 
 ## Components
 
@@ -13,7 +15,7 @@ The `internal/mutator` package keeps the `Type`, `Status`, and `Mutator` contrac
 
 | Component | File | Responsibility |
 | --- | --- | --- |
-| Spec | `spec.go` | The behavior of one mutation type: eligibility of an original operator, and one reversible AST edit. |
+| Spec | `spec.go` | The behavior of one mutation type: eligibility of an original operator, one reversible AST edit, and the description of that edit for the schema build. |
 | Token spec | `spec.go` | A spec that replaces the operator token from a fixed table. An optional check limits the operators that it selects. |
 | Logical spec | `spec.go` | The `INVERT_LOGICAL` spec: its token table and the `!x` to `!!x` edit. |
 | Expression edit helpers | `spec_expression.go` | Find a `!x` negation and apply the `!!x` edit for the logical spec. |
@@ -25,13 +27,18 @@ The `internal/mutator` package keeps the `Type`, `Status`, and `Mutator` contrac
 | Registry | `registry.go` | Validates the registration once and indexes the specs by operator token. Gives the eligible types of an operator, in registration order. |
 | Factory | `registry.go` | Binds a type, an operator, a package, and a parsed file into a `mutator.Mutator`. |
 | Parsed file | `mutant.go` | The shared AST of one source file, its physical name, the lock for its AST edits, and the file access in a worker copy. |
-| Mutant | `mutant.go` | The `mutator.Mutator` implementation: metadata, snippets, worker-file writes, and byte restoration. |
+| Mutant | `mutant.go` | The `mutator.Mutator` implementation: metadata, snippets, worker-file writes, byte restoration, and the candidate of the schema build. |
 
 The engine keeps parsing, directives, build tags, coverage, diff filtering, enablement, status, dispatch, and cancellation.
 The executor keeps the worker directory, the test run, result classification, rollback, and discard.
 
 A spec has no configuration, filesystem, process, or output access.
 A spec does not set a status. One spec value serves all mutants of its type.
+
+The `edit` method gives the change of `mutate` as data: a replacement token, a double negation, or the values of an added `return` statement.
+It uses the same table or values as `mutate`, and it is eligible where `mutate` is.
+The schema build of `internal/schemata` compiles the edit; it does not know the mutation types.
+`TestSpecEditsAgreeWithMutate` holds the edit of each spec to its AST edit.
 
 ```mermaid
 classDiagram
@@ -41,6 +48,7 @@ classDiagram
     tokens() []Token
     eligible(NodeToken) bool
     mutate(NodeToken) restore, error
+    edit(NodeToken) schemata.Edit, bool
   }
   class tokenSpec
   class logicalSpec

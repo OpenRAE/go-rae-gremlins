@@ -54,8 +54,7 @@ import (
 //     Alignof or Offsetof -- whose type alone gives the result, as in
 //     len([2]int{x + 1, 0}), the operand never evaluated -- not len of a
 //     constant string, whose value gives it: a member whose mutants leave
-//     M's value as it is, so each is placed with M's own value, its reach
-//     recorded where M is evaluated;
+//     M's value as it is, so each is placed with M's own value;
 //   - in a compile-time context, such as the array length of
 //     len([2*3]int{}): not a member. It is placed as without grouping, by
 //     duplicating its function, whose jump runs before M while its mutant is
@@ -314,27 +313,27 @@ func (r *rewriter) constantGroup(g Site, inner func(ast.Node) string) (string, e
 			continue
 		}
 		e, ok := s.Node.(ast.Expr)
-		op, _ := siteMutators(e)
+		op := token.ILLEGAL
 		// The fold of the expression as written must give the type
 		// checker's value, or the fold is not the compiler's.
 		var check error
 		if ok {
+			op = siteOp(e)
 			check = r.checkFold(m, e, op, c.c0)
 		}
 		for _, mu := range s.Muts {
 			if !live[mu.ID] {
 				continue
 			}
-			to, has := constMutation(mu.Type, op)
 			switch {
 			case !ok:
 				refuse(s, mu, fmt.Errorf("%w: %T site in a constant group", ErrUnsupported, s.Node))
-			case !has:
-				refuse(s, mu, fmt.Errorf("%w: no %s mutation of %s", ErrUnsupported, mu.Type, op))
+			case mu.Edit.Kind != ReplaceToken || mu.Edit.To == op:
+				refuse(s, mu, fmt.Errorf("%w: edit of kind %d at %s in a constant group", ErrUnsupported, mu.Edit.Kind, op))
 			case check != nil:
 				refuse(s, mu, check)
 			default:
-				v, err := r.foldPath(m, e, to)
+				v, err := r.foldPath(m, e, mu.Edit.To)
 				if err != nil {
 					refuse(s, mu, err)
 

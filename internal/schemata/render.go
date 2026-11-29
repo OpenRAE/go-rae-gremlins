@@ -18,6 +18,7 @@ package schemata
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/token"
 	"slices"
@@ -90,7 +91,9 @@ type siteNode struct {
 // function's duplicates are appended after the last line, and a jump into
 // each, and names for its unnamed parameters, are spliced into the
 // function's signature line and opening-brace line, so that still no line
-// moves.
+// moves. An AddReturn site, whose node is a function declaration, is not
+// rewritten in place: the statement of each of its mutants is spliced after
+// the opening brace of the function, on that line.
 //
 // Caller contract: sites must come from fset, and the sites inside a constant
 // expression must have been grouped by GroupConstantSites, as RewritePackage
@@ -115,13 +118,41 @@ func render(fset *token.FileSet, file *token.File, src []byte, sites []Site, rw 
 
 		return src, nil, errs
 	}
-	roots, errs := buildForest(fset, file, sites)
+	var returns []returnRequest
+	var errs []SiteError
+	operators := make([]Site, 0, len(sites))
+	for _, s := range sites {
+		fn, ok := returnSite(s)
+		if !ok {
+			operators = append(operators, s)
+
+			continue
+		}
+		if fset.File(fn.Pos()) != file {
+			errs = append(errs, SiteError{Site: s, Err: errForeignFile})
+
+			continue
+		}
+		_, err := rw(s, func(ast.Node) string { return "" })
+		var req *returnError
+		if !errors.As(err, &req) {
+			if err == nil {
+				err = fmt.Errorf("%w: function site without an added return", ErrUnsupported)
+			}
+			errs = append(errs, SiteError{Site: s, Err: err})
+
+			continue
+		}
+		returns = append(returns, returnRequest{err: req, site: s})
+	}
+	roots, forestErrs := buildForest(fset, file, operators)
+	errs = append(errs, forestErrs...)
 	for _, r := range roots {
 		errs = renderNode(fset, file, src, r, rw, errs)
 	}
-	out, spans, dupErrs := placeDups(fset, src, []byte(splice(src, 0, len(src), roots)), roots, layoutSpans(roots))
+	out, spans, entryErrs := placeEntries(fset, src, []byte(splice(src, 0, len(src), roots)), roots, layoutSpans(roots), returns)
 
-	return out, spans, append(errs, dupErrs...)
+	return out, spans, append(errs, entryErrs...)
 }
 
 // buildForest nests each site under the smallest site containing it.
@@ -237,21 +268,20 @@ func withoutMutants(muts []Mutant, refused []SiteError) []Mutant {
 // that lies within the range replaced by its rendered text. A range that lies
 // strictly inside a site is spliced from that site's children instead.
 func splice(src []byte, start, end int, sites []*siteNode) string {
-	var b strings.Builder
+	var b text
 	pos := start
 	for _, s := range sites {
 		switch {
 		case s.end <= start || s.start >= end:
 			continue
 		case s.start >= start && s.end <= end:
-			b.Write(src[pos:s.start])
-			b.WriteString(s.rendered)
+			b.add(string(src[pos:s.start]), s.rendered)
 			pos = s.end
 		case s.start <= start && s.end >= end:
 			return splice(src, start, end, s.children)
 		}
 	}
-	b.Write(src[pos:end])
+	b.add(string(src[pos:end]))
 
 	return b.String()
 }

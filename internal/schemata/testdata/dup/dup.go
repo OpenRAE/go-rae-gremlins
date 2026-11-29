@@ -94,6 +94,9 @@ func PanicLine(s []int) int {
 
 // TwoMutants has two mutants at one constant operator.
 func TwoMutants() int {
-	const k = 6 - 2
-	return k
+	const k = 6 < 2
+	if k {
+		return 1
+	}
+	return 4
 }

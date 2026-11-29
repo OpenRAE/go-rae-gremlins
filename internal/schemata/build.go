@@ -17,6 +17,7 @@
 package schemata
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,21 +33,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gremlins/gremlins/internal/engine/workdir"
-	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/procgroup"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
+	"github.com/OpenRAE/go-rae-gremlins/internal/process"
 )
 
 // ErrNoTestBinary reports a package whose `go test -c` succeeded without
 // writing a binary: it has no test files.
 var ErrNoTestBinary = errors.New("schemata: package has no test binary (no test files)")
-
-// schemaDirID is the dealer identifier of the schema copy.
-const schemaDirID = "schemata"
-
-// waitDelay bounds how long a killed `go test -c` may hold its output open
-// through the compiler processes it started.
-const waitDelay = 5 * time.Second
 
 // Build is the schema build of a module: a pristine copy of it, the
 // rewritten files laid over the copy by the go command's -overlay, and the
@@ -70,35 +63,53 @@ type Build struct {
 	NoTests map[string]bool
 }
 
-// BuildAll copies the module at modRoot into workDir, writes the rewritten
-// files beside the copy -- rewritten maps a package's import path to the
-// files RewritePackage returned for it, keyed by absolute path under modRoot
-// -- and compiles the test binary of every package in testPkgs in the copy
-// with `go test -c -overlay`, which lays the rewritten files over the copy's,
-// at most runtime.NumCPU() at a time, all within timeout (a path listed
-// twice is built once). A package whose build was cut off -- by timeout, a
-// signal or running out of memory -- is built once more, at most half as
-// many at a time, within a fresh timeout; a package whose source does not
-// compile is not. A package whose files cannot be written or whose binary
-// does not build has its error in the returned map and no binary; the other
-// packages keep theirs. A build error's first line says whether the package
-// does not compile, timed out or was killed, and whether that was after a
-// retry. A package that builds without test files is in Build.NoTests, with
-// neither. If the module cannot be copied, every package has that error.
-func BuildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[string]map[string][]byte,
-	testPkgs []string, timeout time.Duration,
-) (Build, map[string]error) {
-	return buildAll(ctx, modRoot, workDir, tags, rewritten, testPkgs, timeout, buildTest)
+// BuildConfig is where and how BuildAll builds.
+type BuildConfig struct {
+	// ModRoot is the absolute root of the module under test. The keys of
+	// the rewritten files are under it.
+	ModRoot string
+	// CopyDir is a pristine copy of the module, which the binaries are
+	// built in.
+	CopyDir string
+	// WorkDir is the directory for the rewritten files, the overlay file,
+	// the binaries, and the work directories of the go command. The caller
+	// removes it.
+	WorkDir string
+	// Tags are the build tags, or "".
+	Tags string
+	// BuildCache is the GOCACHE of the go command, or "" for the setting of
+	// the environment.
+	BuildCache string
+	// Timeout bounds each build round of all the packages.
+	Timeout time.Duration
+}
+
+// BuildAll writes the rewritten files under cfg.WorkDir -- rewritten maps a
+// package's import path to the files RewritePackage returned for it, keyed
+// by absolute path under cfg.ModRoot -- and compiles the test binary of
+// every package in testPkgs in cfg.CopyDir with `go test -c -overlay`, which
+// lays the rewritten files over the copy's, at most runtime.NumCPU() at a
+// time, all within cfg.Timeout (a path listed twice is built once). A
+// package whose build was cut off -- by the timeout, a signal or running out
+// of memory -- is built once more, at most half as many at a time, within a
+// fresh timeout; a package whose source does not compile is not. A package
+// whose files cannot be written or whose binary does not build has its
+// error in the returned map and no binary; the other packages keep theirs. A
+// build error's first line says whether the package does not compile, timed
+// out or was killed, and whether that was after a retry. A package that
+// builds without test files is in Build.NoTests, with neither.
+func BuildAll(ctx context.Context, cfg BuildConfig, rewritten map[string]map[string][]byte, testPkgs []string) (Build, map[string]error) {
+	return buildAll(ctx, cfg, rewritten, testPkgs, goBuilder{cache: cfg.BuildCache}.build)
 }
 
 // buildFunc compiles the test binary of pkg, in the module copy dir with the
 // overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR:
-// buildTest's signature, and the seam the tests replace it through.
+// goBuilder.build's signature, and the seam the tests replace it through.
 type buildFunc func(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) error
 
 // buildAll is BuildAll with the build of each package done by build.
-func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[string]map[string][]byte,
-	testPkgs []string, timeout time.Duration, build buildFunc,
+func buildAll(ctx context.Context, cfg BuildConfig, rewritten map[string]map[string][]byte,
+	testPkgs []string, build buildFunc,
 ) (Build, map[string]error) {
 	// A path listed twice would start two `go test -c` writing one binary.
 	testPkgs = uniquePackages(testPkgs)
@@ -112,14 +123,15 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 	}
 	// Absolute: the overlay's keys and values must not depend on the
 	// directory the go command runs in.
-	workDir, err := filepath.Abs(workDir)
+	workDir, err := filepath.Abs(cfg.WorkDir)
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: work dir: %w", err))
 	}
-	dir, err := workdir.NewCachedDealer(workDir, modRoot).Get(schemaDirID)
+	dir, err := filepath.Abs(cfg.CopyDir)
 	if err != nil {
-		return failAll(fmt.Errorf("schemata: copy %s: %w", modRoot, err))
+		return failAll(fmt.Errorf("schemata: module copy: %w", err))
 	}
+	modRoot, tags, timeout := cfg.ModRoot, cfg.Tags, cfg.Timeout
 	binDir, err := os.MkdirTemp(workDir, "schemata-bin-*")
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: binary dir: %w", err))
@@ -133,7 +145,11 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: build temp dir: %w", err))
 	}
-	defer func() { _ = os.RemoveAll(goTmp) }()
+	defer func() {
+		if err := os.RemoveAll(goTmp); err != nil {
+			log.Errorf("schemata: remove %s: %v\n", goTmp, err)
+		}
+	}()
 
 	src, err := os.MkdirTemp(workDir, "schemata-src-*")
 	if err != nil {
@@ -388,12 +404,22 @@ func writeOverlay(workDir, dir, src string, rels []string) (string, error) {
 	return f.Name(), nil
 }
 
-// buildTest compiles the test binary of pkg, in the module copy dir with the
-// overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR. The go command runs in its own
-// process group, and the deadline kills the whole group: killing only the go
-// command would leave its compile and link processes running, competing with
-// whatever runs next.
-func buildTest(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) error {
+// goBuilder builds test binaries with the go command.
+type goBuilder struct {
+	// execContext makes the command, as exec.CommandContext does; nil means
+	// exec.CommandContext.
+	execContext func(ctx context.Context, name string, args ...string) *exec.Cmd
+	// cache is the GOCACHE of the go command, or "" for the setting of the
+	// environment.
+	cache string
+}
+
+// build compiles the test binary of pkg, in the module copy dir with the
+// overlay file laid over it, to bin, with goTmp as the go command's
+// GOTMPDIR. process.Run stops the go command with the compile and link
+// processes that it started when ctx ends: stopping only the go command
+// would leave them running, competing with whatever runs next.
+func (g goBuilder) build(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("schemata: build %s: %w", pkg, err)
 	}
@@ -402,18 +428,26 @@ func buildTest(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) 
 		args = append(args, "-tags", tags)
 	}
 	args = append(args, pkg)
-	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // G204: a fixed tool, the package list is the caller's
+	command := g.execContext
+	if command == nil {
+		command = exec.CommandContext
+	}
+	cmd := command(ctx, "go", args...)
 	cmd.Dir = dir
+	// exec.Cmd uses the last value of a duplicate variable.
 	cmd.Env = append(os.Environ(), "GOTMPDIR="+goTmp)
-	procgroup.Setup(cmd)
-	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
-	cmd.WaitDelay = waitDelay
-	out, err := cmd.CombinedOutput()
+	if g.cache != "" {
+		cmd.Env = append(cmd.Env, "GOCACHE="+g.cache)
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := process.Run(cmd)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, ctxErr, out)
+		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, ctxErr, out.Bytes())
 	}
 	if err != nil {
-		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, err, out)
+		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, err, out.Bytes())
 	}
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("%w: %s", ErrNoTestBinary, pkg)
@@ -450,17 +484,3 @@ func binaryNames(pkgs []string) map[string]string {
 
 	return names
 }
-
-// BuildTimeout is the bound on the whole schema build of pkgs packages:
-// configured when it is positive, otherwise allowance, the per-mutant
-// compile allowance, for each package, but never under minBuildTimeout.
-func BuildTimeout(configured, allowance time.Duration, pkgs int) time.Duration {
-	if configured > 0 {
-		return configured
-	}
-
-	return max(allowance*time.Duration(pkgs), minBuildTimeout)
-}
-
-// minBuildTimeout is the least bound BuildTimeout derives.
-const minBuildTimeout = 10 * time.Minute

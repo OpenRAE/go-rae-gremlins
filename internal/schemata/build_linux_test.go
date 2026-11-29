@@ -30,7 +30,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-gremlins/gremlins/internal/schemata"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
 // slowModule writes a module whose one package takes several seconds to
@@ -38,15 +38,14 @@ import (
 // answer for it.
 func slowModule(t *testing.T) string {
 	t.Helper()
-	var b strings.Builder
-	fmt.Fprintf(&b, "package slow\n\nconst seed = %d\n\n", time.Now().UnixNano())
+	funcs := []string{fmt.Sprintf("package slow\n\nconst seed = %d\n\n", time.Now().UnixNano())}
 	for i := range 20000 {
-		fmt.Fprintf(&b, "func F%d(a, b int) int {\n\tif a > b {\n\t\treturn a*%d + b\n\t}\n\n\treturn b - a + seed\n}\n\n", i, i)
+		funcs = append(funcs, fmt.Sprintf("func F%d(a, b int) int {\n\tif a > b {\n\t\treturn a*%d + b\n\t}\n\n\treturn b - a + seed\n}\n\n", i, i))
 	}
 	dir := t.TempDir()
 	files := map[string]string{
-		"go.mod":       "module slow\n\ngo 1.22\n",
-		"slow.go":      b.String(),
+		goModFile:      "module slow\n\ngo 1.22\n",
+		"slow.go":      strings.Join(funcs, ""),
 		"slow_test.go": "package slow\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { _ = F1(1, 2) }\n",
 	}
 	for name, content := range files {
@@ -59,17 +58,27 @@ func slowModule(t *testing.T) string {
 }
 
 // processesUnder lists the pids of running processes whose working
-// directory or command line mentions dir.
-func processesUnder(dir string) []string {
+// directory or command line mentions dir. A process that exits during the
+// scan, or that another user owns, has no readable entries, and is not
+// listed.
+func processesUnder(t *testing.T, dir string) []string {
+	t.Helper()
 	var pids []string
-	entries, _ := os.ReadDir("/proc")
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := os.DirFS("/proc")
 	for _, e := range entries {
 		pid := e.Name()
 		if pid == "" || pid[0] < '0' || pid[0] > '9' {
 			continue
 		}
-		cwd, _ := os.Readlink(filepath.Join("/proc", pid, "cwd"))
-		cmdline, _ := os.ReadFile(filepath.Join("/proc", pid, "cmdline")) //nolint:gosec // G304: a /proc path
+		cwd, cwdErr := os.Readlink(filepath.Join("/proc", pid, "cwd"))
+		cmdline, cmdErr := fs.ReadFile(proc, pid+"/cmdline")
+		if cwdErr != nil && cmdErr != nil {
+			continue
+		}
 		if strings.HasPrefix(cwd, dir) || strings.Contains(string(cmdline), dir) {
 			pids = append(pids, pid+" "+strings.ReplaceAll(string(cmdline), "\x00", " "))
 		}
@@ -88,7 +97,7 @@ func TestBuildAllKillsTheWholeBuildAtTheDeadline(t *testing.T) {
 	workDir := t.TempDir()
 
 	start := time.Now()
-	_, errs := schemata.BuildAll(context.Background(), modRoot, workDir, "", nil, []string{"slow"}, time.Second)
+	_, errs := schemata.BuildAll(context.Background(), cfgFor(modRoot, workDir, "", time.Second), nil, []string{"slow"})
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("BuildAll returned after %s with a 1s timeout and one retry", elapsed)
 	}
@@ -99,7 +108,7 @@ func TestBuildAllKillsTheWholeBuildAtTheDeadline(t *testing.T) {
 	// A killed process can take a moment to leave the process table.
 	var left []string
 	for deadline := time.Now().Add(500 * time.Millisecond); ; time.Sleep(50 * time.Millisecond) {
-		if left = processesUnder(workDir); len(left) == 0 || time.Now().After(deadline) {
+		if left = processesUnder(t, workDir); len(left) == 0 || time.Now().After(deadline) {
 			break
 		}
 	}
@@ -128,13 +137,13 @@ func TestBuildAllKillsTheWholeBuildAtTheDeadline(t *testing.T) {
 // the exit of a process a signal killed, and requires it rebuilt once.
 func TestBuildAllRetriesASignalledGoCommand(t *testing.T) {
 	t.Parallel()
-	killed := exec.Command("sh", "-c", "kill -KILL $$").Run()
+	killed := exec.CommandContext(t.Context(), "sh", "-c", "kill -KILL $$").Run()
 	var exitErr *exec.ExitError
 	if !errors.As(killed, &exitErr) || exitErr.ExitCode() != -1 {
 		t.Fatalf("the killed shell returned %v, want an exit by signal", killed)
 	}
 	mod := twoPkgsModule(t)
-	const pkg = "twopkgs/ok"
+	const pkg = okPkg
 	f := &fakeBuilds{realOnNil: true, answer: func(_ context.Context, _ string, call int) error {
 		if call == 1 {
 			return fmt.Errorf("schemata: build %s: %w", pkg, killed)
@@ -142,7 +151,7 @@ func TestBuildAllRetriesASignalledGoCommand(t *testing.T) {
 
 		return nil
 	}}
-	b, errs := schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, f.build)
+	b, errs := schemata.BuildAllWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", time.Minute), nil, []string{pkg}, f.build)
 	if errs[pkg] != nil || b.Binaries[pkg] == "" {
 		t.Errorf("binary %q, error %v; want the retry to build it", b.Binaries[pkg], errs[pkg])
 	}

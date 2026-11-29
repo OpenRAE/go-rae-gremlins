@@ -27,8 +27,8 @@ relationships:
     technology: Command line
   - from: gremlins-cli
     to: go-command
-    description: Gets coverage, type information and test results from
-    technology: go test, go list
+    description: Gets coverage, type information, test binaries and test results from
+    technology: go test, go test -c, go list
   - from: gremlins-cli
     to: git
     description: Gets the changed lines from
@@ -67,8 +67,15 @@ layers:
   - id: engine
     directory: internal/engine
     description: Finds the mutants, copies the module to work directories and runs the mutants on a worker pool.
-    uses: [configuration, coverage, diff, exclusion, gomodule, log, mutator, process, report, typeinfo]
+    uses: [configuration, coverage, diff, exclusion, gomodule, log, mutator, process, report, schemata, typeinfo]
     external: []
+  - id: schemata
+    directory: internal/schemata
+    description: Rewrites the mutation sites to tests of the active mutant and builds the test binaries once.
+    uses: [log, process]
+    external:
+      - path: golang.org/x/tools/go/packages
+        reason: Loads and type-checks the packages that the schema build rewrites.
   - id: coverage
     directory: internal/coverage
     description: Runs go test with a coverage profile and gives the covered positions.
@@ -206,7 +213,14 @@ components:
       - mutator
       - process
       - report
+      - schemata
       - typeinfo
+  - id: schemata
+    containers: [gremlins-cli]
+    description: Rewrites the mutation sites to tests of the active mutant and builds the test binaries once.
+    packages: [github.com/OpenRAE/go-rae-gremlins/internal/schemata]
+    depends_on: [log, process]
+    modules: [golang.org/x/tools]
   - id: workdir
     containers: [gremlins-cli]
     description: The temporary module copy that each mutant runs in.

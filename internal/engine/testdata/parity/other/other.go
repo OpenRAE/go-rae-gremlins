@@ -1,5 +1,5 @@
-// Package other depends on calc: its test is the only one that executes, and
-// so kills, calc.Twice's mutant, when --cross-package selects it.
+// Package other depends on calc: its test is the only one that executes
+// calc.Twice.
 package other
 
 import "parity/calc"

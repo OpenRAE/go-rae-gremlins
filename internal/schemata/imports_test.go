@@ -23,15 +23,13 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/go-gremlins/gremlins/internal/engine"
-	"github.com/go-gremlins/gremlins/internal/schemata"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
 // TestRewritePackageBlanksAnImportARewriteLeftUnused checks the unused
@@ -57,15 +55,15 @@ func TestRewritePackageBlanksAnImportARewriteLeftUnused(t *testing.T) {
 	}{
 		"float_form": {
 			src: "package p\n\nimport \"math\"\n\nfunc F() any { return []any{-math.MaxFloat64} }\n",
-			imp: "import _ \"math\"\n",
+			imp: blankMath,
 		},
 		"int_form": {
 			src: "package p\n\nimport \"math\"\n\nfunc F() int64 { return math.MaxInt8 - 1 }\n",
-			imp: "import _ \"math\"\n",
+			imp: blankMath,
 		},
 		"named_import": {
 			src: "package p\n\nimport m \"math\"\n\nfunc F() any { return []any{-m.MaxFloat64} }\n",
-			imp: "import _ \"math\"\n",
+			imp: blankMath,
 		},
 		"grouped_imports": {
 			src: "package p\n\nimport (\n\t\"fmt\"\n\t\"math\"\n)\n\nfunc F() string { return fmt.Sprint(-math.MaxFloat64) }\n",
@@ -78,12 +76,12 @@ func TestRewritePackageBlanksAnImportARewriteLeftUnused(t *testing.T) {
 		"site_error_beside_it": {
 			src:     "package p\n\nimport \"math\"\n\nfunc F() any { return []any{-math.MaxFloat64, g(1, 2)} }\n\nfunc g(a, b int) int { return a + b }\n",
 			factory: breakTok(token.ADD),
-			imp:     "import _ \"math\"\n",
-			reason:  "undefined: _gremlinsNope",
+			imp:     blankMath,
+			reason:  undefinedNope,
 		},
 		"dot_import": {
 			src: "package p\n\nimport . \"math\"\n\nfunc F() any { return []any{-MaxFloat64} }\n",
-			imp: "import _ \"math\"\n",
+			imp: blankMath,
 		},
 		// A form that drops an operand holding the import's last use is a
 		// defect the repair must not hide: only a constant form's dropped
@@ -91,27 +89,27 @@ func TestRewritePackageBlanksAnImportARewriteLeftUnused(t *testing.T) {
 		"lost_by_another_form": {
 			src:     "package p\n\nimport \"math\"\n\nfunc F() float64 { return math.Abs(2) + 1 }\n",
 			factory: dropTok(token.ADD),
-			reason:  "unattributable type error: ",
+			reason:  unattributable,
 		},
 		"dot_import_lost_by_another_form": {
 			src:     "package p\n\nimport . \"math\"\n\nfunc F() float64 { return Abs(2) + 1 }\n",
 			factory: dropTok(token.ADD),
-			reason:  "unattributable type error: ",
+			reason:  unattributable,
 		},
 		"unattributable_error": {
 			src:     "package p\n\nimport \"math\"\n\nfunc F() any { return []any{-math.MaxFloat64} }\n",
 			factory: brokenHelper,
-			reason:  "unattributable type error: ",
+			reason:  unattributable,
 		},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			dir := writeModule(t, map[string][]byte{"p.go": []byte(tc.src), "p_test.go": []byte(driver)})
+			dir := writeModule(t, map[string][]byte{pkgFile: []byte(tc.src), pkgTestFile: []byte(driver)})
 			pkg := loadPkg(t, dir, ".")
 			f := pkg.Syntax[0]
 			for _, sf := range pkg.Syntax {
-				if strings.HasSuffix(pkg.Fset.Position(sf.Pos()).Filename, "p.go") {
+				if strings.HasSuffix(pkg.Fset.Position(sf.Pos()).Filename, pkgFile) {
 					f = sf
 				}
 			}
@@ -136,7 +134,7 @@ func TestRewritePackageBlanksAnImportARewriteLeftUnused(t *testing.T) {
 
 				return
 			}
-			out, ok := files[filepath.Join(dir, "p.go")]
+			out, ok := files[filepath.Join(dir, pkgFile)]
 			if !ok {
 				t.Fatalf("p.go not rendered; files %v", slices.Collect(maps.Keys(files)))
 			}
@@ -149,31 +147,20 @@ func TestRewritePackageBlanksAnImportARewriteLeftUnused(t *testing.T) {
 			if tc.reason != "" {
 				return
 			}
-			schema := map[string][]byte{"p_test.go": []byte(driver)}
+			schema := map[string][]byte{pkgTestFile: []byte(driver)}
 			for path, content := range files {
 				schema[filepath.Base(path)] = content
 			}
 			schemaBin := buildFixture(t, schema)
-			orig := runFixture(t, buildFixture(t, map[string][]byte{"p.go": []byte(tc.src), "p_test.go": []byte(driver)}))
+			orig := runFixture(t, buildFixture(t, map[string][]byte{pkgFile: []byte(tc.src), pkgTestFile: []byte(driver)}))
 			if got := runFixture(t, schemaBin); !bytes.Equal(got, orig) {
 				t.Errorf("schema without a mutant printed\n%s\nthe original printed\n%s", got, orig)
 			}
 			for _, p := range plain {
-				to, ok := engine.TokenMutation(p.mt, p.tok)
-				if !ok {
-					t.Fatalf("engine has no %s mutation for %s", p.mt, p.tok)
-				}
-				off := pkg.Fset.Position(p.pos).Offset
-				src := []byte(tc.src)
-				mutated := slices.Concat(src[:off:off], []byte(to.String()), src[off+len(p.tok.String()):])
-				want := runFixture(t, buildFixture(t, map[string][]byte{"p.go": mutated, "p_test.go": []byte(driver)}))
-				reach := filepath.Join(t.TempDir(), "reached")
-				got := runFixture(t, schemaBin, "GREMLINS_MUTANT="+strconv.Itoa(p.id), "GREMLINS_REACHED="+reach)
+				want := runFixture(t, buildFixture(t, map[string][]byte{pkgFile: p.apply(pkg.Fset, []byte(tc.src)), pkgTestFile: []byte(driver)}))
+				got := runFixture(t, schemaBin, "GREMLINS_MUTANT="+strconv.Itoa(p.id))
 				if !bytes.Equal(got, want) {
 					t.Errorf("schema with mutant %d printed\n%s\nthe plain mutant printed\n%s", p.id, got, want)
-				}
-				if _, err := os.Stat(reach); err != nil {
-					t.Errorf("mutant %d: reach file missing: %v", p.id, err)
 				}
 			}
 		})
