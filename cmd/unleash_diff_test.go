@@ -49,11 +49,28 @@ type diffReport struct {
 // changed line must be runnable, and the mutant on the unchanged line must
 // stay skipped.
 func TestRegressionUnleashDiffSelectsNestedModule(t *testing.T) {
+	checkDiffSelection(t, workspaceModule, "pkg/pkg.go")
+}
+
+// TestRegressionUnleashDiffSelectsPackagePattern runs unleash --diff with the
+// package pattern target mod/pkg/..., as in go-gremlins/gremlins#278. The
+// diff selection must be the same as for the directory target mod/pkg.
+func TestRegressionUnleashDiffSelectsPackagePattern(t *testing.T) {
+	checkDiffSelection(t, workspaceModule+"/pkg/...", "pkg.go")
+}
+
+// checkDiffSelection changes line 3 of mod/pkg/pkg.go in a committed
+// workspace and runs a dry run of unleash --diff HEAD on target from the
+// workspace root. fileName is the name of the changed file in the report.
+// The mutant on line 3 must be runnable, and the mutant on the unchanged
+// line 5 must stay skipped.
+func checkDiffSelection(t *testing.T, target, fileName string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("runs the go and git commands on a temporary repository")
 	}
 	workspace := newUnleashWorkspace(t)
-	pkgFile := filepath.Join(workspace, "mod", "pkg", "pkg.go")
+	pkgFile := filepath.Join(workspace, workspaceModule, "pkg", "pkg.go")
 	writeTestFile(t, pkgFile, diffPkgSource)
 	commitWorkspace(t, workspace)
 	writeTestFile(t, pkgFile, diffPkgChanged)
@@ -70,15 +87,15 @@ func TestRegressionUnleashDiffSelectsNestedModule(t *testing.T) {
 	configuration.Set(configuration.UnleashDiffRef, "HEAD")
 	configuration.Set(configuration.UnleashOutputKey, filepath.Join(outDir, "report.json"))
 
-	if err := runUnleash(context.Background())(nil, []string{"mod"}); err != nil {
-		t.Fatalf("runUnleash(mod) error = %v, want nil", err)
+	if err := runUnleash(context.Background())(nil, []string{target}); err != nil {
+		t.Fatalf("runUnleash(%s) error = %v, want nil", target, err)
 	}
 
-	got := mutantStatuses(t, outDir, "pkg/pkg.go")
+	got := mutantStatuses(t, outDir, fileName)
 	want := map[int]string{3: "RUNNABLE", 5: "SKIPPED"}
 	for line, status := range want {
 		if got[line] != status {
-			t.Errorf("pkg/pkg.go:%d status = %q, want %q (all: %v)", line, got[line], status, got)
+			t.Errorf("%s:%d status = %q, want %q (all: %v)", fileName, line, got[line], status, got)
 		}
 	}
 }
