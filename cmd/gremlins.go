@@ -25,10 +25,10 @@ import (
 	"github.com/MakeNowJust/heredoc"
 	"github.com/spf13/cobra"
 
-	"github.com/go-gremlins/gremlins/cmd/internal/flags"
-	"github.com/go-gremlins/gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/cmd/internal/flags"
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
 
-	"github.com/go-gremlins/gremlins/internal/log"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
 )
 
 const paramConfigFile = "config"
@@ -83,8 +83,7 @@ func newRootCmd(ctx context.Context, version string) (*gremlinsCmd, error) {
 	}
 	cmd.AddCommand(uc.cmd)
 
-	flag := &flags.Flag{Name: "silent", CfgKey: configuration.GremlinsSilentKey, Shorthand: "s", DefaultV: false, Usage: "suppress output and run in silent mode"}
-	if err := flags.SetPersistent(cmd, flag); err != nil {
+	if err := flags.SetPersistent(cmd, silentFlag()); err != nil {
 		return nil, err
 	}
 
@@ -93,9 +92,17 @@ func newRootCmd(ctx context.Context, version string) (*gremlinsCmd, error) {
 	}, nil
 }
 
+// silentFlag returns the persistent flag of the top-level silent key.
+func silentFlag() *flags.Flag {
+	return &flags.Flag{
+		Name: "silent", CfgKey: configuration.GremlinsSilentKey, Shorthand: "s", DefaultV: false,
+		Usage: "suppress output and run in silent mode",
+	}
+}
+
 func shortExplainer() string {
 	return heredoc.Doc(`
-		Gremlins is a mutation testing tool for Go projects, made with love by k3rn31 
+		Gremlins is a mutation testing tool for Go projects, made with love by k3rn31
 		and friends.
 	`)
 }

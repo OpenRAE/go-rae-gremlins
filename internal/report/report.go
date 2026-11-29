@@ -27,11 +27,11 @@ import (
 	"github.com/fatih/color"
 	"github.com/hako/durafmt"
 
-	"github.com/go-gremlins/gremlins/internal/configuration"
-	"github.com/go-gremlins/gremlins/internal/execution"
-	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/mutator"
-	"github.com/go-gremlins/gremlins/internal/report/internal"
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/execution"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/report/internal"
 )
 
 var (
@@ -45,42 +45,26 @@ var (
 // Results contains the list of mutator.Mutator to be reported
 // and the time it took to discover and test them.
 type Results struct {
-	// Schemata is set only when the run used --schemata.
-	Schemata *SchemataSummary
-	Module   string
-	Mutants  []mutator.Mutator
-	Elapsed  time.Duration
-}
-
-// SchemataSummary is how the runnable mutants of a schemata run were
-// executed: Placed were judged against the schema test binaries, PerMutant
-// through the per-mutant go test path, whether Prepare netted them or their
-// executor fell back to it.
-type SchemataSummary struct {
-	Placed    int
-	PerMutant int
-	// NotUsed says why no schema build was made although schemata is on
-	// and there were runnable mutants: "dry run", or "integration mode".
-	// Placed is 0 then.
-	NotUsed string
+	Module  string
+	Mutants []mutator.Mutator
+	Elapsed time.Duration
 }
 
 type reportStatus struct {
 	files map[string][]internal.Mutation
 
-	elapsed  *durafmt.Durafmt
-	schemata *SchemataSummary
-	module   string
+	elapsed *durafmt.Durafmt
+	module  string
 
-	killed      int
-	lived       int
-	timedOut    int
-	runTimedOut int
-	notCovered  int
-	skipped     int
-	notViable   int
-	runnable    int
-	errored     int
+	killed     int
+	lived      int
+	timedOut   int
+	memErrors  int
+	notCovered int
+	skipped    int
+	notViable  int
+	runnable   int
+	equivalent int
 
 	mutatorStatistics internal.MutatorType
 
@@ -93,17 +77,17 @@ func newReport(results Results) (*reportStatus, bool) {
 		return nil, false
 	}
 	rep := &reportStatus{
-		module:   results.Module,
-		elapsed:  durafmt.Parse(results.Elapsed).LimitFirstN(2),
-		schemata: results.Schemata,
+		module:  results.Module,
+		elapsed: durafmt.Parse(results.Elapsed).LimitFirstN(2),
 	}
 	rep.files = make(map[string][]internal.Mutation)
 	for _, m := range results.Mutants {
 		rep.files[m.Position().Filename] = append(rep.files[m.Position().Filename], internal.Mutation{
-			Line:   m.Position().Line,
-			Column: m.Position().Column,
-			Type:   m.Type().String(),
-			Status: m.Status().String(),
+			Line:             m.Position().Line,
+			Column:           m.Position().Column,
+			Type:             m.Type().String(),
+			Status:           m.Status().String(),
+			EquivalentReason: m.EquivalentReason(),
 		})
 
 		reportMutationStatus(m, rep)
@@ -135,14 +119,14 @@ func reportMutationStatus(m mutator.Mutator, rep *reportStatus) {
 		rep.skipped++
 	case mutator.TimedOut:
 		rep.timedOut++
-	case mutator.RunTimedOut:
-		rep.runTimedOut++
+	case mutator.MemoryError:
+		rep.memErrors++
 	case mutator.NotViable:
 		rep.notViable++
 	case mutator.Runnable:
 		rep.runnable++
-	case mutator.Errored:
-		rep.errored++
+	case mutator.Equivalent:
+		rep.equivalent++
 	}
 }
 
@@ -170,6 +154,12 @@ func reportMutatorType(m mutator.Mutator, rep *reportStatus) {
 		rep.mutatorStatistics.InvertNegatives++
 	case mutator.RemoveSelfAssignments:
 		rep.mutatorStatistics.RemoveSelfAssignments++
+	case mutator.ExtremeVoid:
+		rep.mutatorStatistics.ExtremeVoid++
+	case mutator.ExtremeZero:
+		rep.mutatorStatistics.ExtremeZero++
+	case mutator.ExtremeConstant:
+		rep.mutatorStatistics.ExtremeConstant++
 	}
 }
 
@@ -177,59 +167,64 @@ func (*reportStatus) isDryRun() bool {
 	return configuration.Get[bool](configuration.UnleashDryRunKey)
 }
 
-func (r *reportStatus) reportFindings() {
+func (r *reportStatus) reportFindings() error {
 	if r.isDryRun() {
 		r.dryRunReport()
 	} else {
 		r.fullRunReport()
 	}
-	if r.schemata != nil {
-		if r.schemata.NotUsed != "" {
-			log.Infof("Schemata: not used (%s), per-mutant path %d\n", r.schemata.NotUsed, r.schemata.PerMutant)
-		} else {
-			log.Infof("Schemata: placed %d, per-mutant path %d\n", r.schemata.Placed, r.schemata.PerMutant)
-		}
-	}
-	r.fileReport()
+
+	return r.fileReport()
 }
 
-func (r *reportStatus) fileReport() {
-	if output := configuration.Get[string](configuration.UnleashOutputKey); output != "" {
-		files := make([]internal.OutputFile, 0, len(r.files))
-		for fName, mutations := range r.files {
-			of := internal.OutputFile{Filename: fName}
-			of.Mutations = append(of.Mutations, mutations...)
-			files = append(files, of)
-		}
-
-		result := internal.OutputResult{
-			GoModule:          r.module,
-			TestEfficacy:      r.tEfficacy,
-			MutationsCoverage: r.mCovered,
-			MutantsTotal:      r.lived + r.killed + r.notViable,
-			MutantsKilled:     r.killed,
-			MutantsLived:      r.lived,
-			MutantsNotViable:  r.notViable,
-			MutantsNotCovered: r.notCovered,
-			ElapsedTime:       r.elapsed.Duration().Seconds(),
-			MutatorStatistics: r.mutatorStatistics,
-			Files:             files,
-		}
-
-		jsonResult, _ := json.Marshal(result)
-		//nolint:gosec // output path is from configuration, not arbitrary user input
-		f, err := os.Create(output)
-		if err != nil {
-			log.Errorf("impossible to write file: %s\n", err)
-		}
-		defer func(f *os.File) {
-			_ = f.Close()
-		}(f)
-		if _, err := f.Write(jsonResult); err != nil {
-			log.Errorf("impossible to write file: %s\n", err)
-		}
-
+// fileReport writes the JSON report to the configured output path.
+// It returns nil when no output path is configured.
+func (r *reportStatus) fileReport() (err error) {
+	output := configuration.Get[string](configuration.UnleashOutputKey)
+	if output == "" {
+		return nil
 	}
+	files := make([]internal.OutputFile, 0, len(r.files))
+	for fName, mutations := range r.files {
+		of := internal.OutputFile{Filename: fName}
+		of.Mutations = append(of.Mutations, mutations...)
+		files = append(files, of)
+	}
+
+	result := internal.OutputResult{
+		GoModule:          r.module,
+		TestEfficacy:      r.tEfficacy,
+		MutationsCoverage: r.mCovered,
+		MutantsTotal:      r.lived + r.killed + r.notViable,
+		MutantsKilled:     r.killed,
+		MutantsLived:      r.lived,
+		MutantsNotViable:  r.notViable,
+		MutantsNotCovered: r.notCovered,
+		MutantsEquivalent: r.equivalent,
+		ElapsedTime:       r.elapsed.Duration().Seconds(),
+		MutatorStatistics: r.mutatorStatistics,
+		Files:             files,
+	}
+
+	jsonResult, err := json.Marshal(result)
+	if err != nil {
+		return fmt.Errorf("impossible to encode the report: %w", err)
+	}
+	//nolint:gosec // output path is from configuration, not arbitrary user input
+	f, err := os.Create(output)
+	if err != nil {
+		return fmt.Errorf("impossible to create the report file: %w", err)
+	}
+	defer func() {
+		if cErr := f.Close(); cErr != nil && err == nil {
+			err = fmt.Errorf("impossible to close the report file: %w", cErr)
+		}
+	}()
+	if _, err = f.Write(jsonResult); err != nil {
+		return fmt.Errorf("impossible to write the report file: %w", err)
+	}
+
+	return nil
 }
 
 func (r *reportStatus) dryRunReport() {
@@ -238,6 +233,7 @@ func (r *reportStatus) dryRunReport() {
 	log.Infoln("")
 	log.Infof("Dry run completed in %s\n", r.elapsed.String())
 	log.Infof("Runnable: %s, Not covered: %s\n", runnable, notCovered)
+	r.equivalentReport()
 	log.Infof("Mutator coverage: %.2f%%\n", r.mCovered)
 }
 
@@ -245,18 +241,25 @@ func (r *reportStatus) fullRunReport() {
 	killed := fgHiGreen(r.killed)
 	lived := fgRed(r.lived)
 	timedOut := fgGreen(r.timedOut)
-	runTimedOut := fgGreen(r.runTimedOut)
+	memErrors := fgGreen(r.memErrors)
 	notViable := fgHiBlack(r.notViable)
 	skipped := fgHiBlack(r.skipped)
 	notCovered := fgHiYellow(r.notCovered)
-	errored := fgRed(r.errored)
 	log.Infoln("")
 	log.Infof("Mutation testing completed in %s\n", r.elapsed.String())
 	log.Infof("Killed: %s, Lived: %s, Not covered: %s\n", killed, lived, notCovered)
-	log.Infof("Timed out: %s, Run timed out: %s, Not viable: %s, Skipped: %s, Errored: %s\n",
-		timedOut, runTimedOut, notViable, skipped, errored)
+	log.Infof("Timed out: %s, Memory errors: %s, Not viable: %s, Skipped: %s\n", timedOut, memErrors, notViable, skipped)
+	r.equivalentReport()
 	log.Infof("Test efficacy: %.2f%%\n", r.tEfficacy)
 	log.Infof("Mutator coverage: %.2f%%\n", r.mCovered)
+}
+
+// equivalentReport logs the count of the equivalent mutants, when there are
+// any.
+func (r *reportStatus) equivalentReport() {
+	if r.equivalent > 0 {
+		log.Infof("Equivalent: %s\n", fgHiBlack(r.equivalent))
+	}
 }
 
 func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
@@ -264,25 +267,12 @@ func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
 		return nil
 	}
 
-	// A mutant whose run reached no verdict is a failure of the measurement, not a
-	// property of the code under test, and the thresholds below were computed
-	// without it. A gate must not pass on numbers that are missing a mutant.
-	if r.errored > 0 {
-		return execution.NewExitErr(execution.ErroredMutants)
-	}
-
 	et := configuration.Get[float64](configuration.UnleashThresholdEfficacyKey)
-	if et == 0 {
-		et = float64(configuration.Get[int](configuration.UnleashThresholdEfficacyKey))
-	}
-	if et > 0 && tEfficacy <= et {
+	if et > 0 && tEfficacy < et {
 		return execution.NewExitErr(execution.EfficacyThreshold)
 	}
 	ct := configuration.Get[float64](configuration.UnleashThresholdMCoverageKey)
-	if ct == 0 {
-		ct = float64(configuration.Get[int](configuration.UnleashThresholdMCoverageKey))
-	}
-	if ct > 0 && rCoverage <= ct {
+	if ct > 0 && rCoverage < ct {
 		return execution.NewExitErr(execution.MutantCoverageThreshold)
 	}
 
@@ -293,6 +283,14 @@ func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
 // This function uses the log package in gremlins to write to the
 // chosen io.Writer, so it is necessary to call log.Init before
 // the report generation.
+//
+// An empty Results skips the threshold assessment and always returns nil,
+// since there are no mutants to compute an efficacy or coverage percent from.
+// Results with only skipped and equivalent mutants also skip it. The efficacy
+// and coverage percents do not count equivalent mutants.
+//
+// Do returns an error when the configured JSON output file cannot be
+// created, written, or closed.
 func Do(results Results) error {
 	rep, ok := newReport(results)
 	if !ok {
@@ -300,7 +298,12 @@ func Do(results Results) error {
 
 		return nil
 	}
-	rep.reportFindings()
+	if err := rep.reportFindings(); err != nil {
+		return err
+	}
+	if rep.skipped+rep.equivalent == len(results.Mutants) {
+		return nil
+	}
 
 	return rep.assess(rep.tEfficacy, rep.mCovered)
 }
@@ -319,41 +322,12 @@ func Mutant(m mutator.Mutator) {
 		status = fgRed(m.Status())
 	case mutator.NotCovered:
 		status = fgHiYellow(m.Status())
-	case mutator.TimedOut, mutator.RunTimedOut:
+	case mutator.TimedOut, mutator.MemoryError:
 		status = fgGreen(m.Status())
-	case mutator.NotViable, mutator.Skipped:
+	case mutator.NotViable, mutator.Skipped, mutator.Equivalent:
 		status = fgHiBlack(m.Status())
-	case mutator.Errored:
-		status = fgRed(m.Status())
 	}
 	log.Infof("%s%s %s at %s\n", padding(m.Status()), status, m.Type(), m.Position())
-	reportTestsRun(m)
-}
-
-// maxReportedTests bounds the list. A mutant covered by fifty tests makes its
-// point with the first few, and the count says the rest are there.
-const maxReportedTests = 5
-
-// reportTestsRun names the tests a surviving mutant survived.
-//
-// A LIVED verdict without it is what made go-gremlins/gremlins#224 a bug report
-// rather than a fix: the output said the mutant survived without saying what
-// had been run against it, so "your tests are wrong" and "these tests did not
-// cover it" looked identical. With test selection the list is the difference.
-func reportTestsRun(m mutator.Mutator) {
-	if m.Status() != mutator.Lived {
-		return
-	}
-	tests := m.TestsRun()
-	if len(tests) == 0 {
-		return
-	}
-	shown, extra := tests, ""
-	if len(shown) > maxReportedTests {
-		shown = shown[:maxReportedTests]
-		extra = fmt.Sprintf(" (+%d more)", len(tests)-maxReportedTests)
-	}
-	log.Infof("%s  not caught by: %s%s\n", padding(m.Status()), strings.Join(shown, ", "), extra)
 }
 
 // MutantDiff logs the unified diff between the original and mutated code snippets.
@@ -417,22 +391,11 @@ func generateDiff(m mutator.Mutator) ([]string, error) {
 }
 
 func padding(s mutator.Status) string {
-	return strings.Repeat(" ", statusColumnWidth-len(s.String()))
-}
-
-// statusColumnWidth is the column the status name is right-aligned in: the
-// longest status name, plus one space to separate it from what follows. Derived
-// from mutator.Statuses rather than declared, so adding a status cannot leave a
-// literal behind that silently stops padding every line.
-var statusColumnWidth = longestStatusNameLen() + 1
-
-func longestStatusNameLen() int {
-	longest := 0
-	for _, s := range mutator.Statuses {
-		if n := len(s.String()); n > longest {
-			longest = n
-		}
+	var pad string
+	padLen := 12 - len(s.String())
+	for i := 0; i < padLen; i++ {
+		pad += " "
 	}
 
-	return longest
+	return pad
 }

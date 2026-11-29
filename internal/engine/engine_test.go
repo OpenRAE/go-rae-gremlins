@@ -18,18 +18,31 @@ package engine_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"go/token"
-	"io"
+	"io/fs"
+	"maps"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 
-	"github.com/go-gremlins/gremlins/internal/configuration"
-	"github.com/go-gremlins/gremlins/internal/coverage"
-	"github.com/go-gremlins/gremlins/internal/diff"
-	"github.com/go-gremlins/gremlins/internal/engine"
-	"github.com/go-gremlins/gremlins/internal/gomodule"
-	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
+	"github.com/OpenRAE/go-rae-gremlins/internal/diff"
+	"github.com/OpenRAE/go-rae-gremlins/internal/engine"
+	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workerpool"
+	"github.com/OpenRAE/go-rae-gremlins/internal/gomodule"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/report"
 )
 
 const (
@@ -482,13 +495,6 @@ var mutationsTests = []mutationsTest{
 		covResult:  notCoveredPosition("testdata/fixtures/geq_go"),
 		mutStatus:  mutator.NotCovered,
 	},
-	{
-		name:       "it skips illegal tokens",
-		fixture:    "testdata/fixtures/illegal_go",
-		mutantType: mutator.ConditionalsBoundary,
-		token:      token.ILLEGAL,
-		covResult:  notCoveredPosition("testdata/fixtures/illegal_go"),
-	},
 }
 
 func TestMutations(t *testing.T) {
@@ -497,49 +503,57 @@ func TestMutations(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			viperSet(map[string]any{configuration.UnleashDryRunKey: true})
-			defer viperReset()
-
-			mapFS, mod, c := loadFixture(tc.fixture, ".")
-			defer c()
-
-			mut := engine.New(mod, engine.CodeData{Cov: tc.covResult.Profile}, newJobDealerStub(t), engine.WithDirFs(mapFS))
-			res := mut.Run(context.Background())
-			got := res.Mutants
-
-			if res.Module != expectedModule {
-				t.Errorf("expected module to be %q, got %q", expectedModule, res.Module)
-			}
-
-			if tc.token == token.ILLEGAL {
-				if len(got) != 0 {
-					t.Errorf("expected no mutator found")
-				}
-
-				return
-			}
-
-			for _, g := range got {
-				if g.Type() == tc.mutantType && g.Status() == tc.mutStatus && g.Pos() > 0 {
-					// PASS
-					return
-				}
-			}
-
-			t.Errorf("expected tokenMutations list to contain the found mutation")
-			t.Log(got)
+			checkMutation(t, tc)
 		})
 	}
 }
 
-func TestMutantSkipDisabled(t *testing.T) {
+func TestFeatureMutationsRecognizeInvertLogicalWithNot(t *testing.T) {
+	t.Parallel()
+	checkMutation(t, mutationsTest{
+		fixture:    "testdata/fixtures/not_go",
+		mutantType: mutator.InvertLogical,
+		token:      token.NOT,
+		covResult:  notCoveredPosition("testdata/fixtures/not_go"),
+		mutStatus:  mutator.NotCovered,
+	})
+}
+
+// checkMutation runs the engine on the fixture of tc and checks that it finds
+// a mutant of the type and status of tc.
+func checkMutation(t *testing.T, tc mutationsTest) {
+	t.Helper()
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	defer viperReset()
+
+	mapFS, mod := loadFixture(t, tc.fixture, ".")
+
+	mut := engine.New(mod, engine.CodeData{Cov: tc.covResult.Profile}, newJobDealerStub(t), engine.WithDirFs(mapFS))
+	res := runEngine(t, mut)
+	got := res.Mutants
+
+	if res.Module != expectedModule {
+		t.Errorf("Run() Module = %q, want %q", res.Module, expectedModule)
+	}
+
+	for _, g := range got {
+		if g.Type() == tc.mutantType && g.Status() == tc.mutStatus && g.Pos() > 0 {
+			return
+		}
+	}
+
+	t.Errorf("Run() mutants = %v, want a %v mutant with status %v and a position", got, tc.mutantType, tc.mutStatus)
+}
+
+// TestFeatureMutantSkipDisabled checks that the discovery creates no mutant
+// of a disabled mutation type, for each type of mutator.Types.
+func TestFeatureMutantSkipDisabled(t *testing.T) {
 	t.Parallel()
 	for _, mt := range mutator.Types {
 		mt := mt
 		t.Run(mt.String(), func(t *testing.T) {
 			t.Parallel()
-			mapFS, mod, c := loadFixture(defaultFixture, ".")
-			defer c()
+			mapFS, mod := loadFixture(t, defaultFixture, ".")
 
 			viperSet(map[string]any{
 				configuration.UnleashDryRunKey:         true,
@@ -548,12 +562,12 @@ func TestMutantSkipDisabled(t *testing.T) {
 			defer viperReset()
 
 			mut := engine.New(mod, testCodeData, newJobDealerStub(t), engine.WithDirFs(mapFS))
-			res := mut.Run(context.Background())
+			res := runEngine(t, mut)
 			got := res.Mutants
 
 			for _, m := range got {
 				if m.Type() == mt {
-					t.Fatalf("expected %q not to be in the found tokens", mt)
+					t.Fatalf("Run() with %v disabled returned a %v mutant, want none", mt, mt)
 				}
 			}
 		})
@@ -562,8 +576,7 @@ func TestMutantSkipDisabled(t *testing.T) {
 
 func TestDisablingOneMutantTypeDoesNotDisableOthersForSameToken(t *testing.T) {
 	t.Parallel()
-	mapFS, mod, c := loadFixture(defaultFixture, ".")
-	defer c()
+	mapFS, mod := loadFixture(t, defaultFixture, ".")
 
 	viperSet(map[string]any{
 		configuration.UnleashDryRunKey:                                   true,
@@ -573,7 +586,7 @@ func TestDisablingOneMutantTypeDoesNotDisableOthersForSameToken(t *testing.T) {
 	defer viperReset()
 
 	mut := engine.New(mod, testCodeData, newJobDealerStub(t), engine.WithDirFs(mapFS))
-	res := mut.Run(context.Background())
+	res := runEngine(t, mut)
 
 	var hasNegation, hasBoundary bool
 	for _, m := range res.Mutants {
@@ -585,47 +598,263 @@ func TestDisablingOneMutantTypeDoesNotDisableOthersForSameToken(t *testing.T) {
 	}
 
 	if !hasNegation {
-		t.Fatal("expected ConditionalsNegation mutants to still be produced")
+		t.Fatal("Run() returned no ConditionalsNegation mutants, want at least one")
 	}
 	if hasBoundary {
-		t.Fatal("expected ConditionalsBoundary mutants to be disabled")
+		t.Fatal("Run() returned a ConditionalsBoundary mutant, want none")
 	}
 }
 
 func TestSkipTestAndNonGoFiles(t *testing.T) {
 	t.Parallel()
-	f, _ := os.Open("testdata/fixtures/geq_go")
-	file, _ := io.ReadAll(f)
+	file := readFixture(t, "testdata/fixtures/geq_go")
 
 	sys := fstest.MapFS{
 		"file_test.go": {Data: file},
 		"folder1/file": {Data: file},
 	}
 	mod := gomodule.GoModule{
-		Name:       "example.com",
+		Name:       expectedModule,
 		Root:       ".",
 		CallingDir: ".",
 	}
 	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
 	defer viperReset()
 	mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(sys))
-	res := mut.Run(context.Background())
+	res := runEngine(t, mut)
 
 	if got := res.Mutants; len(got) != 0 {
-		t.Errorf("should not receive results")
+		t.Error("should not receive results")
 	}
+}
+
+func TestFeatureSkipTestdataVendorAndNestedModuleTrees(t *testing.T) {
+	t.Parallel()
+	src, err := os.ReadFile("testdata/fixtures/geq_go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sys := fstest.MapFS{
+		"pkg/file.go":         {Data: src},
+		"testdata/fixture.go": {Data: src},
+		"vendor/dep/file.go":  {Data: src},
+		"nested/go.mod":       {Data: []byte("module nested\n\ngo 1.25\n")},
+		"nested/file.go":      {Data: src},
+	}
+	mod := gomodule.GoModule{
+		Name:       expectedModule,
+		Root:       ".",
+		CallingDir: ".",
+	}
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	defer viperReset()
+	mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(sys))
+	res := runEngine(t, mut)
+
+	files := make(map[string]int)
+	for _, m := range res.Mutants {
+		files[m.Position().Filename]++
+	}
+	if files["pkg/file.go"] == 0 {
+		t.Errorf("got no mutants of pkg/file.go, want mutants; mutants by file: %v", files)
+	}
+	for _, excluded := range []string{"testdata/fixture.go", "vendor/dep/file.go", "nested/file.go"} {
+		if files[excluded] != 0 {
+			t.Errorf("got mutants of %s, want none; mutants by file: %v", excluded, files)
+		}
+	}
+}
+
+// TestRegressionSkipFilesTheGoToolIgnores checks that Run mutates no file
+// that the go tool ignores: a name that starts with "." or "_", or a file in
+// such a directory, for example a Go file under .git.
+func TestRegressionSkipFilesTheGoToolIgnores(t *testing.T) {
+	t.Parallel()
+	src, err := os.ReadFile("testdata/fixtures/geq_go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const mutated = "pkg/file.go"
+	ignored := []string{".git/review/probe.go", "_tools/tool.go", "pkg/.hidden.go", "pkg/_ignored.go"}
+	sys := fstest.MapFS{mutated: {Data: src}}
+	for _, name := range ignored {
+		sys[name] = &fstest.MapFile{Data: src}
+	}
+	mod := gomodule.GoModule{
+		Name:       expectedModule,
+		Root:       ".",
+		CallingDir: ".",
+	}
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	defer viperReset()
+	mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(sys))
+	res := runEngine(t, mut)
+
+	files := make(map[string]int)
+	for _, m := range res.Mutants {
+		files[m.Position().Filename]++
+	}
+	if files[mutated] == 0 {
+		t.Errorf("got no mutants of %s, want mutants; mutants by file: %v", mutated, files)
+	}
+	for _, name := range ignored {
+		if files[name] != 0 {
+			t.Errorf("got mutants of %s, want none; mutants by file: %v", name, files)
+		}
+	}
+}
+
+const (
+	goodFile   = "good.go"
+	lockedFile = "locked.go"
+)
+
+// errInjected is the failure that failingFS returns.
+var errInjected = errors.New("injected failure")
+
+// failingFS is a fstest.MapFS that fails to open the file failOpen and to
+// read the directory failReadDir.
+type failingFS struct {
+	fstest.MapFS
+	failOpen    string
+	failReadDir string
+}
+
+func (f failingFS) Open(name string) (fs.File, error) {
+	if name == f.failOpen {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: errInjected}
+	}
+
+	return f.MapFS.Open(name)
+}
+
+func (f failingFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == f.failReadDir {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: errInjected}
+	}
+
+	return f.MapFS.ReadDir(name)
+}
+
+func TestFeatureRunReturnsDiscoveryErrors(t *testing.T) {
+	src, err := os.ReadFile("testdata/fixtures/geq_go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := []byte("package main\n\nfunc main() {\n  if 1 >= 2 {\n")
+	illegal, err := os.ReadFile("testdata/fixtures/illegal_go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testCases := []struct {
+		name     string
+		fsys     fs.FS
+		wantIs   error
+		wantPath string
+	}{
+		{
+			name:     "malformed Go source",
+			fsys:     fstest.MapFS{goodFile: {Data: src}, "broken.go": {Data: broken}},
+			wantPath: "broken.go",
+		},
+		{
+			name:     "illegal token",
+			fsys:     fstest.MapFS{"illegal.go": {Data: illegal}},
+			wantPath: "illegal.go",
+		},
+		{
+			name: "file open failure",
+			fsys: failingFS{
+				MapFS:    fstest.MapFS{goodFile: {Data: src}, lockedFile: {Data: src}},
+				failOpen: lockedFile,
+			},
+			wantIs:   errInjected,
+			wantPath: lockedFile,
+		},
+		{
+			name: "directory read failure",
+			fsys: failingFS{
+				MapFS:       fstest.MapFS{goodFile: {Data: src}, "pkg/file.go": {Data: src}},
+				failReadDir: "pkg",
+			},
+			wantIs:   errInjected,
+			wantPath: "pkg",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+			viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+			defer viperReset()
+			mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(tc.fsys))
+
+			_, err := mut.Run(context.Background())
+
+			if err == nil {
+				t.Fatal("Run() error = nil, want a discovery error")
+			}
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Errorf("Run() error = %v, want it to wrap %v", err, tc.wantIs)
+			}
+			if !strings.Contains(err.Error(), tc.wantPath) {
+				t.Errorf("Run() error = %v, want it to name %q", err, tc.wantPath)
+			}
+		})
+	}
+}
+
+func TestFeatureRunWalksDirectoryNamedAsGoFile(t *testing.T) {
+	t.Parallel()
+	src, err := os.ReadFile("testdata/fixtures/geq_go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sys := fstest.MapFS{
+		goodFile:            {Data: src},
+		"directory.go/x.go": {Data: src},
+	}
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	defer viperReset()
+	mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(sys))
+	res := runEngine(t, mut)
+
+	files := make(map[string]int)
+	for _, m := range res.Mutants {
+		files[m.Position().Filename]++
+	}
+	if files[goodFile] == 0 || files["directory.go/x.go"] == 0 {
+		t.Errorf("got no mutants of good.go or directory.go/x.go, want mutants; mutants by file: %v", files)
+	}
+	if files["directory.go"] != 0 {
+		t.Errorf("got mutants of the directory directory.go, want none; mutants by file: %v", files)
+	}
+}
+
+// runEngine runs mut and fails the test when Run returns an error.
+func runEngine(t *testing.T, mut engine.Engine) report.Results {
+	t.Helper()
+	res, err := mut.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	return res
 }
 
 func TestSkipNotDiffMutants(t *testing.T) {
 	t.Parallel()
-	f, _ := os.Open("testdata/fixtures/geq_go")
-	file, _ := io.ReadAll(f)
+	file := readFixture(t, "testdata/fixtures/geq_go")
 
 	sys := fstest.MapFS{
 		"file.go": {Data: file},
 	}
 	mod := gomodule.GoModule{
-		Name:       "example.com",
+		Name:       expectedModule,
 		Root:       ".",
 		CallingDir: ".",
 	}
@@ -636,10 +865,10 @@ func TestSkipNotDiffMutants(t *testing.T) {
 		"file.go": nil,
 	}}
 	mut := engine.New(mod, codeData, newJobDealerStub(t), engine.WithDirFs(sys))
-	res := mut.Run(context.Background())
+	res := runEngine(t, mut)
 
 	if got := res.Mutants; len(got) == 0 {
-		t.Errorf("should receive mutants")
+		t.Error("should receive mutants")
 	}
 
 	for _, mutant := range res.Mutants {
@@ -649,18 +878,346 @@ func TestSkipNotDiffMutants(t *testing.T) {
 	}
 }
 
+// TestRegressionSkipMutantsThatCoverageCannotObserve checks that a mutant in
+// a package-level constant declaration, or in a file that the host build
+// excludes, is skipped and not reported as not covered. The other mutants
+// follow the coverage profile, with or without coverage blocks.
+func TestRegressionSkipMutantsThatCoverageCannotObserve(t *testing.T) {
+	otherOS := "windows"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	hostFile := "host_" + runtime.GOOS + ".go"
+	otherFile := "other_" + otherOS + ".go"
+	const constFile = "consts.go"
+	fn := []byte("package p\n\nfunc g(a int) bool { return a > 0 }\n")
+	sys := fstest.MapFS{
+		constFile: {Data: []byte("package p\n\nconst scaled = 5 * 2\n\n" +
+			"func f(a int) int {\n\tconst local = 3 * 4\n\n\treturn a * local\n}\n")},
+		hostFile:     {Data: fn},
+		otherFile:    {Data: fn},
+		"ignored.go": {Data: append([]byte("//go:build ignore\n\n"), fn...)},
+		"tagged.go":  {Data: append([]byte("//go:build gremlinstag\n\n"), fn...)},
+	}
+	full := coverage.Profile{}
+	for name := range sys {
+		full[name] = []coverage.Block{{StartLine: 1, StartCol: 1, EndLine: 100, EndCol: 1}}
+	}
+	// observable maps each line with mutants to whether coverage can observe it.
+	observable := map[mutantLine]bool{
+		{constFile, 3}:    false,
+		{constFile, 5}:    true,
+		{constFile, 6}:    true,
+		{constFile, 8}:    true,
+		{hostFile, 3}:     true,
+		{otherFile, 3}:    false,
+		{"ignored.go", 5}: false,
+		{"tagged.go", 5}:  true,
+	}
+	tests := []struct {
+		name          string
+		profile       coverage.Profile
+		observedState mutator.Status
+	}{
+		{name: "every line covered", profile: full, observedState: mutator.Runnable},
+		{name: "no coverage blocks", profile: coverage.Profile{}, observedState: mutator.NotCovered},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+			viperSet(map[string]any{
+				configuration.UnleashDryRunKey: true,
+				configuration.UnleashTagsKey:   "other,gremlinstag",
+			})
+			defer viperReset()
+
+			mut := engine.New(mod, engine.CodeData{Cov: tc.profile}, newJobDealerStub(t), engine.WithDirFs(sys))
+			res := runEngine(t, mut)
+
+			checkObservableStatuses(t, res.Mutants, observable, tc.observedState)
+		})
+	}
+}
+
+// mutantLine is a source line of a mutant.
+type mutantLine struct {
+	file string
+	line int
+}
+
+// checkObservableStatuses checks that each mutant is on a line of observable
+// and that each line of observable has a mutant. A mutant on an observable
+// line must have the status observedState. The other mutants must be skipped.
+func checkObservableStatuses(
+	t *testing.T, mutants []mutator.Mutator, observable map[mutantLine]bool, observedState mutator.Status,
+) {
+	t.Helper()
+	want := make(map[mutantLine]mutator.Status, len(observable))
+	for at, obs := range observable {
+		want[at] = mutator.Skipped
+		if obs {
+			want[at] = observedState
+		}
+	}
+	checkLineStatuses(t, mutants, want)
+}
+
+// checkLineStatuses checks that each mutant is on a line of want and has the
+// status of that line, and that each line of want has a mutant.
+func checkLineStatuses(t *testing.T, mutants []mutator.Mutator, want map[mutantLine]mutator.Status) {
+	t.Helper()
+	found := make(map[mutantLine]bool)
+	for _, m := range mutants {
+		at := mutantLine{m.Position().Filename, m.Position().Line}
+		wantStatus, ok := want[at]
+		if !ok {
+			t.Errorf("got %s mutant at %s, want no mutant on that line", m.Type(), m.Position())
+
+			continue
+		}
+		found[at] = true
+		if m.Status() != wantStatus {
+			t.Errorf("%s mutant at %s: status = %s, want %s", m.Type(), m.Position(), m.Status(), wantStatus)
+		}
+	}
+	for at := range want {
+		if !found[at] {
+			t.Errorf("got no mutant at %s:%d, want at least one", at.file, at.line)
+		}
+	}
+}
+
+// TestRegressionPackageVarInitializerCoverage checks the status of a mutant
+// in a package-level variable initializer. The profile has blocks only for
+// function bodies, as a real profile does. An executed block in any file of
+// the package proves that the initializers ran, so the mutant is runnable.
+// Without such a block the profile cannot show the initializer, so the mutant
+// is skipped. A function literal in an initializer follows its own blocks.
+func TestRegressionPackageVarInitializerCoverage(t *testing.T) {
+	const (
+		ranFile  = "ran/vars.go"
+		onlyFile = "ran/only.go"
+		idleFile = "idle/vars.go"
+	)
+	sys := fstest.MapFS{
+		ranFile: {Data: []byte("package ran\n\nvar delay = 5 * 2\n\n" +
+			"var check = func(a int) bool { return a > 0 }\n\n" +
+			"func F() int { return delay * 3 }\n")},
+		onlyFile: {Data: []byte("package ran\n\nvar size = 2 + 3\n")},
+		idleFile: {Data: []byte("package idle\n\nvar size = 2 + 3\n\nfunc G(a int) int { return a - 1 }\n")},
+	}
+	// The block is the body of F. No test ran check or G.
+	profile := coverage.Profile{ranFile: {{StartLine: 7, StartCol: 14, EndLine: 7, EndCol: 34}}}
+	want := map[mutantLine]mutator.Status{
+		{ranFile, 3}:  mutator.Runnable,
+		{ranFile, 5}:  mutator.NotCovered,
+		{ranFile, 7}:  mutator.Runnable,
+		{onlyFile, 3}: mutator.Runnable,
+		{idleFile, 3}: mutator.Skipped,
+		{idleFile, 5}: mutator.NotCovered,
+	}
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	defer viperReset()
+
+	mut := engine.New(mod, engine.CodeData{Cov: profile}, newJobDealerStub(t), engine.WithDirFs(sys))
+	res := runEngine(t, mut)
+
+	checkLineStatuses(t, res.Mutants, want)
+}
+
+// TestRegressionSkipTypeDeclarationsAndSignatures checks that a mutant in a
+// package-level type declaration or in the signature of a function, a method,
+// or a function literal of a package-level variable is skipped. The compiler
+// evaluates these expressions, so no test run can cover them. The mutants in
+// the function bodies follow the coverage profile.
+func TestRegressionSkipTypeDeclarationsAndSignatures(t *testing.T) {
+	const sigFile = "sig.go"
+	sys := fstest.MapFS{
+		sigFile: {Data: []byte("package p\n\n" +
+			"type Buf [4 * 2]byte\n\n" +
+			"var check = func(b [2 + 1]int) int {\n\treturn len(b) * 2\n}\n\n" +
+			"type T struct{}\n\n" +
+			"func (T) M(b [1 + 1]int) (r [3 - 1]int) {\n\treturn [2]int{b[0] * 2, b[1]}\n}\n")},
+	}
+	// observable maps each line with mutants to whether coverage can observe it.
+	observable := map[mutantLine]bool{
+		{sigFile, 3}:  false,
+		{sigFile, 5}:  false,
+		{sigFile, 6}:  true,
+		{sigFile, 11}: false,
+		{sigFile, 12}: true,
+	}
+	full := coverage.Profile{sigFile: {{StartLine: 1, StartCol: 1, EndLine: 100, EndCol: 1}}}
+	tests := []struct {
+		name          string
+		profile       coverage.Profile
+		observedState mutator.Status
+	}{
+		{name: "every line covered", profile: full, observedState: mutator.Runnable},
+		{name: "no coverage blocks", profile: coverage.Profile{}, observedState: mutator.NotCovered},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+			viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+			defer viperReset()
+
+			mut := engine.New(mod, engine.CodeData{Cov: tc.profile}, newJobDealerStub(t), engine.WithDirFs(sys))
+			res := runEngine(t, mut)
+
+			checkObservableStatuses(t, res.Mutants, observable, tc.observedState)
+		})
+	}
+}
+
+// TestRegressionSkipTypeConstraintOperators checks that the operators of the
+// type constraints of interfaces and type parameters produce no mutant. The |
+// of a type union is a type term and not a bitwise operation. The | in the
+// function body is a bitwise operation and produces mutants.
+func TestRegressionSkipTypeConstraintOperators(t *testing.T) {
+	const genFile = "gen.go"
+	sys := fstest.MapFS{
+		genFile: {Data: []byte("package p\n\n" +
+			"type Number interface {\n\t~int | ~int64\n\tString() string\n}\n\n" +
+			"type Pair[K ~int | ~string, V any] struct{ k K }\n\n" +
+			"func Or[T ~int | ~uint](a, b T) T {\n\treturn a | b\n}\n\n" +
+			"var f = func(a, b int) int { return a | b }\n")},
+	}
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+	viperSet(map[string]any{
+		configuration.UnleashDryRunKey:                            true,
+		configuration.MutantTypeEnabledKey(mutator.InvertBitwise): true,
+	})
+	defer viperReset()
+
+	full := coverage.Profile{genFile: {{StartLine: 1, StartCol: 1, EndLine: 100, EndCol: 1}}}
+	mut := engine.New(mod, engine.CodeData{Cov: full}, newJobDealerStub(t), engine.WithDirFs(sys))
+	res := runEngine(t, mut)
+
+	lines := make(map[int]bool)
+	for _, m := range res.Mutants {
+		lines[m.Position().Line] = true
+	}
+	want := map[int]bool{11: true, 14: true}
+	if !maps.Equal(lines, want) {
+		t.Errorf("Run() mutant lines = %v, want %v", lines, want)
+	}
+}
+
+// lifecycleFS is a module file with ten mutants: each comparison has a
+// conditionals-boundary and a conditionals-negation mutant, and the function
+// has an extreme-zero and an extreme-constant mutant.
+var lifecycleFS = fstest.MapFS{
+	"lifecycle.go": {Data: []byte("package lifecycle\n\n" +
+		"func f(a, b int) (bool, bool, bool, bool) { return a > b, a < b, a >= b, a <= b }\n")},
+}
+
+// The synctest bubbles below fail if Run leaves a goroutine of the engine,
+// the discovery, or the worker pool blocked after it returns.
+
+func TestFeatureEngineRunReleasesWorkersOnCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		viperSet(map[string]any{configuration.UnleashWorkersKey: 2})
+		defer viperReset()
+		mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+		mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(lifecycleFS))
+
+		res, err := mut.Run(context.Background())
+		if err != nil {
+			t.Fatalf("Run() error = %v, want nil", err)
+		}
+
+		if got, want := len(res.Mutants), 10; got != want {
+			t.Errorf("Run reported %d mutants, want %d", got, want)
+		}
+	})
+}
+
 func TestStopsOnCancel(t *testing.T) {
-	mapFS, mod, c := loadFixture(defaultFixture, ".")
-	defer c()
+	synctest.Test(t, func(t *testing.T) {
+		mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+		mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(lifecycleFS))
 
-	mut := engine.New(mod, testCodeData, newJobDealerStub(t), engine.WithDirFs(mapFS))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		res, err := mut.Run(ctx)
+		if err != nil {
+			t.Fatalf("Run() error = %v, want nil", err)
+		}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	res := mut.Run(ctx)
+		if len(res.Mutants) > 0 {
+			t.Errorf("Run() returned %d mutants, want 0", len(res.Mutants))
+		}
+	})
+}
 
-	if len(res.Mutants) > 0 {
-		t.Errorf("expected to receive no mutants, got %d", len(res.Mutants))
+func TestFeatureEngineRunCancelReleasesBlockedSubmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		viperSet(map[string]any{configuration.UnleashWorkersKey: 1})
+		defer viperReset()
+		mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+		dealer := &blockingDealerStub{}
+		mut := engine.New(mod, engine.CodeData{}, dealer, engine.WithDirFs(lifecycleFS))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		type runResult struct {
+			err error
+			res report.Results
+		}
+		done := make(chan runResult, 1)
+		go func() {
+			res, err := mut.Run(ctx)
+			done <- runResult{err: err, res: res}
+		}()
+		synctest.Wait()
+
+		// The worker holds the first executor and the queue holds the second,
+		// so the third submission and the discovery are blocked.
+		if got, want := dealer.created.Load(), int32(3); got != want {
+			t.Fatalf("executors created before cancellation = %d, want %d", got, want)
+		}
+		cancel()
+		got := <-done
+
+		if got.err != nil {
+			t.Errorf("Run after cancellation error = %v, want nil", got.err)
+		}
+		if res := got.res; len(res.Mutants) > 0 {
+			t.Errorf("Run after cancellation reported %d mutants, want 0", len(res.Mutants))
+		}
+	})
+}
+
+// TestFeatureRunReturnsExecutorError proves that a failed executor fails
+// the run instead of leaving a missing mutant in successful results
+// (issue #106).
+func TestFeatureRunReturnsExecutorError(t *testing.T) {
+	mapFS, mod := loadFixture(t, defaultFixture, ".")
+
+	errExecutor := errors.New("executor stub error")
+	var failed mutator.Mutator
+	jds := newJobDealerStub(t)
+	jds.errFor = func(mut mutator.Mutator) error {
+		if failed != nil {
+			return nil
+		}
+		failed = mut
+
+		return errExecutor
+	}
+	mut := engine.New(mod, testCodeData, jds, engine.WithDirFs(mapFS))
+
+	res, err := mut.Run(context.Background())
+
+	if !errors.Is(err, errExecutor) {
+		t.Fatalf("Run() error = %v, want %v", err, errExecutor)
+	}
+	for _, m := range res.Mutants {
+		if m == failed {
+			t.Errorf("Run() results contain the failed mutant at %s", m.Position())
+		}
 	}
 }
 
@@ -675,13 +1232,13 @@ func TestPackageDiscovery(t *testing.T) {
 			name:     "from root, normal mode",
 			fromPkg:  ".",
 			intMode:  false,
-			wantPath: "example.com",
+			wantPath: "example.com/fixtures",
 		},
 		{
 			name:     "from subpackage, normal mode",
 			fromPkg:  "testdata/main/fixture",
 			intMode:  false,
-			wantPath: "example.com/testdata/main",
+			wantPath: "example.com/testdata/main/fixture/fixtures",
 		},
 	}
 	for _, tc := range testCases {
@@ -692,19 +1249,100 @@ func TestPackageDiscovery(t *testing.T) {
 				configuration.UnleashTagsKey:         "tag1 tag2",
 			})
 			defer viperReset()
-			mapFS, mod, c := loadFixture(defaultFixture, tc.fromPkg)
-			defer c()
+			mapFS, mod := loadFixture(t, defaultFixture, tc.fromPkg)
 
 			jds := newJobDealerStub(t)
 			mut := engine.New(mod, testCodeData, jds, engine.WithDirFs(mapFS))
 
-			_ = mut.Run(context.Background())
+			runEngine(t, mut)
 
 			got := jds.gotMutants[0].Pkg()
 
 			if got != tc.wantPath {
-				t.Errorf("want %q, got %q", tc.wantPath, got)
+				t.Errorf("mutant Pkg() = %q, want %q", got, tc.wantPath)
 			}
 		})
+	}
+}
+
+// applyingDealerStub creates executors that apply and roll back each mutant
+// in its own copy of src while the discovery runs, as the real executors do.
+type applyingDealerStub struct {
+	base     string
+	fileName string
+	src      []byte
+}
+
+func (d *applyingDealerStub) NewExecutor(
+	mut mutator.Mutator, outCh chan<- engine.ExecutorResult, wg *sync.WaitGroup,
+) workerpool.Executor {
+	return &applyingExecutorStub{mut: mut, dealer: d, outCh: outCh, wg: wg}
+}
+
+type applyingExecutorStub struct {
+	mut    mutator.Mutator
+	dealer *applyingDealerStub
+	outCh  chan<- engine.ExecutorResult
+	wg     *sync.WaitGroup
+}
+
+func (e *applyingExecutorStub) Start(_ context.Context, _ *workerpool.Worker) {
+	defer e.wg.Done()
+	e.outCh <- engine.ExecutorResult{Mutant: e.mut, Err: e.applyAndRollback()}
+}
+
+func (e *applyingExecutorStub) applyAndRollback() error {
+	workdir, err := os.MkdirTemp(e.dealer.base, "mutant")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(workdir, e.dealer.fileName), e.dealer.src, 0o600); err != nil {
+		return err
+	}
+	e.mut.SetWorkdir(workdir)
+	if err := e.mut.Apply(); err != nil {
+		return err
+	}
+
+	return e.mut.Rollback()
+}
+
+// TestFeatureRunDiscoversOnlyOriginalNegations checks that the discovery of
+// a file never sees the ! that a running INVERT_LOGICAL mutant adds to the
+// shared AST. Each original ! gives exactly one mutant. Run the test with the
+// race detector to check that discovery and Apply do not share the AST.
+func TestFeatureRunDiscoversOnlyOriginalNegations(t *testing.T) {
+	const src = "package main\n\nfunc f(a, b bool) bool {\n" +
+		"\tx := !a\n\ty := !!b\n\tz := !(a && !b)\n\n\treturn !x && !y && !z\n}\n"
+	const fileName = "negations.go"
+	want := []string{"4:7", "5:7", "5:8", "6:14", "6:7", "8:15", "8:21", "8:9"}
+
+	enabled := make(map[string]any, len(mutator.Types))
+	for _, mt := range mutator.Types {
+		enabled[configuration.MutantTypeEnabledKey(mt)] = mt == mutator.InvertLogical
+	}
+	viperSet(enabled)
+	defer viperReset()
+	cov := coverage.Profile{fileName: {{StartLine: 1, EndLine: 9, StartCol: 1, EndCol: 2}}}
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+	mapFS := fstest.MapFS{fileName: {Data: []byte(src)}}
+	dealer := &applyingDealerStub{base: t.TempDir(), fileName: fileName, src: []byte(src)}
+
+	mut := engine.New(mod, engine.CodeData{Cov: cov}, dealer, engine.WithDirFs(mapFS))
+	res := runEngine(t, mut)
+
+	var got []string
+	for _, m := range res.Mutants {
+		pos := m.Position()
+		if m.Type() != mutator.InvertLogical {
+			t.Errorf("mutant at %s has type %s, want %s", pos, m.Type(), mutator.InvertLogical)
+		}
+		if src[pos.Offset] == '!' {
+			got = append(got, fmt.Sprintf("%d:%d", pos.Line, pos.Column))
+		}
+	}
+	slices.Sort(got)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Run() ! mutant positions mismatch (-want +got):\n%s", diff)
 	}
 }

@@ -1,9 +1,19 @@
 dist/
+# Pinned tools that scripts/doc-tools.sh installs.
+/.tools/
+# Inputs of make archcheck.
+/.cache/
 /docs/site/
 out
 .idea
 
 CLAUDE.local.md
+
+# Local credentials and agent server configuration
+.env
+.env.*
+!.env.example
+.mcp.json
 
 ### Go template
 # Binaries for programs and plugins
@@ -87,3 +97,10 @@ $RECYCLE.BIN/
 
 # Windows shortcuts
 *.lnk
+.env
+
+# Python development-check caches
+__pycache__/
+.coverage
+.coverage.*
+python-coverage.xml

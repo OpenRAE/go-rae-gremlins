@@ -24,16 +24,20 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/fatih/color"
 
-	"github.com/go-gremlins/gremlins/cmd"
-	"github.com/go-gremlins/gremlins/internal/execution"
-	"github.com/go-gremlins/gremlins/internal/log"
+	"github.com/OpenRAE/go-rae-gremlins/cmd"
+	"github.com/OpenRAE/go-rae-gremlins/internal/execution"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
 )
 
-var version = "dev"
+const devVersion = "dev"
+
+var version = devVersion
 
 func main() {
 	var exitErr *execution.ExitError
@@ -42,7 +46,8 @@ func main() {
 		os.Exit(exitCode)
 	}()
 	log.Init(color.Output, color.Error)
-	ctx := ctxDoneOnSignal()
+	ctx, stop := signalContext()
+	defer stop()
 	err := cmd.Execute(ctx, buildVersion(version))
 	if err != nil {
 		log.Errorln(err)
@@ -53,32 +58,29 @@ func main() {
 	}
 }
 
-func ctxDoneOnSignal() context.Context {
-	// Buffer of 2 lets a follow-up signal be queued (e.g. CI runner sending
-	// SIGTERM then SIGKILL is masked, but Ctrl-C twice from a TTY isn't).
-	// We never close `done`: closing while `os/signal` may still write to it
-	// causes "panic: send on closed channel" from signal.process. Instead,
-	// we call signal.Stop to detach the runtime sender before we drop our
-	// reference to the channel.
-	done := make(chan os.Signal, 2)
-	signal.Notify(done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		<-done
-		cancel()
-		// A second signal forces immediate exit. The first one triggered
-		// the graceful-shutdown path via the cancelled ctx; if the user
-		// hits Ctrl-C again they want out _now_.
-		go func() {
-			<-done
-			signal.Stop(done)
-			os.Exit(130) // 128 + SIGINT
-		}()
-	}()
-
-	return ctx
+// signalContext returns a context that is cancelled on the first interrupt
+// or termination signal. The signals stay registered until stop is called,
+// so later signals during the shutdown do not stop the process abruptly.
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 func buildVersion(version string) string {
-	return fmt.Sprintf("%s %s/%s", version, runtime.GOOS, runtime.GOARCH)
+	info, ok := debug.ReadBuildInfo()
+
+	return fmt.Sprintf("%s %s/%s", releaseVersion(version, info, ok), runtime.GOOS, runtime.GOARCH)
+}
+
+// releaseVersion prefers the version set by the linker, as GoReleaser does,
+// and falls back to the main module version that go install records.
+func releaseVersion(linked string, info *debug.BuildInfo, ok bool) string {
+	if linked != devVersion || !ok {
+		return linked
+	}
+	switch info.Main.Version {
+	case "", "(devel)":
+		return linked
+	default:
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
 }

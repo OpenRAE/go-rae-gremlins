@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "issue": 76,
+  "summary": "Reject an incompatible proposed design.",
+  "trust_boundaries": "Explicit development-check boundary review.",
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "new-service"
+      ]
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}

@@ -2,68 +2,46 @@
 title: Mutations
 ---
 
-# About Mutations
+# About mutations
 
-Mutations are the core of Gremlins' activity. Each mutation belongs to a group that defines its _flavour_. These
-groups are called _mutation types_. Gremlins supports various _mutation types_, each comprising one or more mutations.
+A mutation is a small change to one operator of the source code. For example, `>=` becomes `>`.
+A mutant is one mutation at one position in the code.
+Each mutation belongs to a mutation type. The type name is the name that the report shows.
 
-When Gremlins scans the source code under test, it looks for mutations and for each found mutation creates a _mutant_.
-A _mutant_ is the "gremlin" that actually changes the source code.
+Gremlins does not create a mutant when it can find before the test that the changed code cannot build.
+It also creates only one mutant for each change. Each type page gives its conditions.
 
-Each _mutant type_ can be enabled or disabled, and only a subset of mutations is enabled by default.
+Some mutants can still fail to build. For example, a change to a constant expression can divide by zero. These mutants get the `NOT VIABLE` status.
+Gremlins does not mutate test files.
 
-| MutationType                                           | Default |
-|--------------------------------------------------------|:-------:|
-| [ARITHMETIC BASE](arithmetic_base.md)                  |   YES   |
-| [CONDITIONALS BOUNDARY](conditionals_boundary.md)      |   YES   |
-| [CONDITIONALS NEGATION](conditionals_negation.md)      |   YES   |
-| [INCREMENT DECREMENT](increment_decrement.md)          |   YES   |
-| [INVERT NEGATIVES ](invert_negatives.md)               |   YES   |
-| [INVERT LOGICAL ](invert_logical.md)                   |  FALSE  |
-| [INVERT LOOP CTRL ](invert_loop.md)                    |  FALSE  |
-| [INVERT ASSIGNMENTS ](invert_assignments.md)           |  FALSE  |
-| [INVERT BITWISE ](invert_bitwise.md)                   |  FALSE  |
-| [INVERT BWASSIGN ](invert_bitwise_assignments.md)      |  FALSE  |
-| [REMOVE_SELF_ASSIGNMENTS ](remove_self_assignments.md) |  FALSE  |
+You can enable or disable each mutation type with its flag or its configuration key.
+The configuration key is `mutants.<flag name>.enabled`. For example, `mutants.arithmetic-base.enabled`.
 
-## Mutants Gremlins does not generate
+| Mutation type | Flag | Default |
+|---|---|:---:|
+| [ARITHMETIC_BASE](arithmetic_base.md) | `--arithmetic-base` | Enabled |
+| [CONDITIONALS_BOUNDARY](conditionals_boundary.md) | `--conditionals-boundary` | Enabled |
+| [CONDITIONALS_NEGATION](conditionals_negation.md) | `--conditionals-negation` | Enabled |
+| [INCREMENT_DECREMENT](increment_decrement.md) | `--increment-decrement` | Enabled |
+| [INVERT_NEGATIVES](invert_negatives.md) | `--invert-negatives` | Enabled |
+| [INVERT_LOGICAL](invert_logical.md) | `--invert-logical` | Disabled |
+| [INVERT_LOOPCTRL](invert_loop.md) | `--invert-loopctrl` | Disabled |
+| [INVERT_ASSIGNMENTS](invert_assignments.md) | `--invert-assignments` | Disabled |
+| [INVERT_BITWISE](invert_bitwise.md) | `--invert-bitwise` | Disabled |
+| [INVERT_BWASSIGN](invert_bitwise_assignments.md) | `--invert-bwassign` | Disabled |
+| [REMOVE_SELF_ASSIGNMENTS](remove_self_assignments.md) | `--remove-self-assignments` | Disabled |
+| [EXTREME_VOID](extreme_void.md) | `--extreme-void` | Disabled |
+| [EXTREME_ZERO](extreme_zero.md) | `--extreme-zero` | Disabled |
+| [EXTREME_CONSTANT](extreme_constant.md) | `--extreme-constant` | Disabled |
 
-A mutant the Go compiler rejects is not a fault a test suite failed to catch. It cannot be
-detected, so no verdict describes the suite: recording it as killed pays the suite for the
-compiler's work, and recording it as not viable leaves the package's mutant set padded with
-entries that describe the compiler. So Gremlins does not generate one.
+One operator can have mutants of more than one type. For example, `<` has a `CONDITIONALS_BOUNDARY` and a `CONDITIONALS_NEGATION` mutant.
 
-The mutation tables in this section say which rewrites are _meaningful_ for a token read on its
-own, which is all a table can say. Whether the result is a program depends on things the token
-does not carry:
+## Descartes extreme mutations
 
-- **The operand types.** Go defines `+` on strings and defines nothing else on them, so
-  [arithmetic base](arithmetic_base.md) and [invert assignments](invert_assignments.md) both map a
-  token whose operands forbid the mutation.
-- **The constant values around it.** `7 * 24 * time.Hour` rewritten to `7 / 24 * time.Hour` is a
-  legal constant expression; it is the `d / week` further down the file that becomes a division by
-  zero.
-- **The statements the enclosing function admits.** [invert loop ctrl](invert_loop.md) turns a
-  `break` inside a `switch` into a `continue` that is not in a loop, and turns the `continue` that
-  keeps a `for` from terminating into a `break` that leaves the function missing a return.
-- **The position the token was read in.** `&x` is address-of, not bitwise AND — see
-  [invert bitwise](invert_bitwise.md).
+The extreme types remove the behavior of a full function, as the Descartes method of
+[Niedermayr, Juergens, and Wagner](https://arxiv.org/abs/1611.07163) does.
+A function with no results loses its statements. A function with results returns constants.
+An extreme mutant that lives shows a function whose behavior no test checks.
 
-Gremlins answers the first three by type-checking the candidate mutant's whole package before
-emitting it, which is the only oracle precise enough and the only unit wide enough to see an error
-that surfaces away from the mutation. A package that cannot be loaded and type-checked as it stands
-is not used as an oracle at all: its mutants are generated and left to the compiler, exactly as
-before, and a line naming the package says so. Dropping a mutant nobody proved illegal would shrink
-the set a mutation score is measured against, which is worse than the padding it removes.
-
-[//]: # (@formatter:off)
-!!! note "`go vet` is not the compiler"
-    `go test` runs a subset of `go vet` before it builds anything and reports a finding as
-    `FAIL pkg [build failed]` — from the outside, indistinguishable from source that does not
-    compile. One of those analyzers, `bools`, rejects exactly what
-    [invert logical](invert_logical.md) produces from `name == a || name == b`: a conjunction of
-    equalities against distinct constants, which it calls "suspect and". Those mutants are legal Go
-    and a real change of behaviour, so Gremlins keeps generating them and runs the mutated tests
-    with `-vet=off` instead. A style analyzer does not get to decide whether a mutant may be
-    adjudicated.
-[//]: # (@formatter:on)
+The [`--descartes`](../commands/unleash/index.md#descartes) flag runs only the extreme types.
+[ADR 0012](https://github.com/OpenRAE/go-rae-gremlins/blob/dev/docs/adr/0012-descartes-extreme-mutation.md) records the design.

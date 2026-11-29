@@ -18,28 +18,31 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
+	"github.com/google/go-cmp/cmp"
 
-	"github.com/go-gremlins/gremlins/internal/configuration"
-	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
 func TestUnleash(t *testing.T) {
 	c, err := newUnleashCmd(context.Background())
 	if err != nil {
-		t.Fatal("newUnleashCmd should no fail")
+		t.Fatalf("newUnleashCmd() error = %v, want nil", err)
 	}
 	cmd := c.cmd
 
 	if cmd.Name() != "unleash" {
-		t.Errorf("expected 'unleash', got %q", cmd.Name())
+		t.Errorf("newUnleashCmd().Name() = %q, want %q", cmd.Name(), "unleash")
 	}
 
 	flags := cmd.Flags()
@@ -52,108 +55,98 @@ func TestUnleash(t *testing.T) {
 	}{
 		{
 			name:     "arithmetic-base",
-			flagType: "bool",
-			defValue: "true",
+			flagType: boolType,
+			defValue: trueValue,
 		},
 		{
 			name:     "conditionals-boundary",
-			flagType: "bool",
-			defValue: "true",
+			flagType: boolType,
+			defValue: trueValue,
 		},
 		{
 			name:     "conditionals_negation",
-			flagType: "bool",
-			defValue: "true",
+			flagType: boolType,
+			defValue: trueValue,
 		},
 		{
 			name:     "coverpkg",
-			flagType: "string",
+			flagType: stringType,
 			defValue: "",
 		},
 		{
 			name:      "diff",
 			shorthand: "D",
-			flagType:  "string",
+			flagType:  stringType,
 			defValue:  "",
 		},
 		{
 			name:      "dry-run",
 			shorthand: "d",
-			flagType:  "bool",
-			defValue:  "false",
+			flagType:  boolType,
+			defValue:  falseValue,
 		},
 		{
 			name:     "increment-decrement",
-			flagType: "bool",
-			defValue: "true",
+			flagType: boolType,
+			defValue: trueValue,
 		},
 		{
 			name:      "integration",
 			shorthand: "i",
-			flagType:  "bool",
-			defValue:  "false",
+			flagType:  boolType,
+			defValue:  falseValue,
 		},
 		{
 			name:     "invert-assignments",
-			flagType: "bool",
-			defValue: "false",
+			flagType: boolType,
+			defValue: falseValue,
 		},
 		{
 			name:     "invert-bitwise",
-			flagType: "bool",
-			defValue: "false",
+			flagType: boolType,
+			defValue: falseValue,
 		},
 		{
 			name:     "invert-bwassign",
-			flagType: "bool",
-			defValue: "false",
+			flagType: boolType,
+			defValue: falseValue,
 		},
 
 		{
 			name:     "invert-logical",
-			flagType: "bool",
-			defValue: "false",
+			flagType: boolType,
+			defValue: falseValue,
 		},
 		{
 			name:     "invert-loopctrl",
-			flagType: "bool",
-			defValue: "false",
+			flagType: boolType,
+			defValue: falseValue,
 		},
 		{
 			name:     "invert-negatives",
-			flagType: "bool",
-			defValue: "true",
+			flagType: boolType,
+			defValue: trueValue,
 		},
 		{
 			name:      "output",
 			shorthand: "o",
-			flagType:  "string",
+			flagType:  stringType,
 			defValue:  "",
 		},
 		{
 			name:     "remove-self-assignments",
-			flagType: "bool",
-			defValue: "false",
-		},
-		{
-			name:     "schemata",
-			flagType: "bool",
-			defValue: "true",
-		},
-		{
-			name:     "schemata-build-timeout",
-			flagType: "string",
-			defValue: "",
+			flagType: boolType,
+			defValue: falseValue,
 		},
 		{
 			name:      "tags",
 			shorthand: "t",
-			flagType:  "string",
+			flagType:  stringType,
 			defValue:  "",
 		},
 		{
 			name:     "test-cpu",
-			flagType: "int",
+			flagType: intType,
 			defValue: "0",
 		},
 		{
@@ -168,12 +161,13 @@ func TestUnleash(t *testing.T) {
 		},
 		{
 			name:     "timeout-coefficient",
-			flagType: "int",
+			flagType: intType,
 			defValue: "0",
 		},
+
 		{
 			name:     "workers",
-			flagType: "int",
+			flagType: intType,
 			defValue: "0",
 		},
 	}
@@ -183,16 +177,16 @@ func TestUnleash(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := flags.Lookup(tc.name)
 			if f == nil {
-				t.Fatalf("expected flag %q to be registered", tc.name)
+				t.Fatalf("flags.Lookup(%q) = nil, want a registered flag", tc.name)
 			}
 			if tc.shorthand != "" && f.Shorthand != tc.shorthand {
-				t.Errorf("expected %q to have a shorthand %q, got %q", tc.name, tc.shorthand, f.Shorthand)
+				t.Errorf("flag %q shorthand = %q, want %q", tc.name, f.Shorthand, tc.shorthand)
 			}
 			if f.Value.Type() != tc.flagType {
-				t.Errorf("expected %q to be type %q, got %q", tc.name, f.Value.Type(), f.Value.Type())
+				t.Errorf("flag %q type = %q, want %q", tc.name, f.Value.Type(), tc.flagType)
 			}
 			if f.DefValue != tc.defValue {
-				t.Errorf("expected %q to have default value %q, got %q", tc.name, tc.defValue, f.DefValue)
+				t.Errorf("flag %q default = %q, want %q", tc.name, f.DefValue, tc.defValue)
 			}
 		})
 	}
@@ -202,78 +196,434 @@ func TestUnleash(t *testing.T) {
 		s := strings.ToLower(mt.String())
 		mtf := flags.Lookup(s)
 		if mtf == nil {
-			t.Errorf("expected to have flag for mutant type: %s", mt)
+			t.Errorf("flags.Lookup(%q) = nil, want a flag for mutant type %s", s, mt)
 
 			continue
 		}
 
-		if mtf.Value.Type() != "bool" {
-			t.Errorf("expected %q to be a %q, got %q", s, "bool", mtf.Value.Type())
+		if mtf.Value.Type() != boolType {
+			t.Errorf("flag %q type = %q, want %q", s, mtf.Value.Type(), boolType)
 		}
 		wantDef := fmt.Sprintf("%v", configuration.IsDefaultEnabled(mt))
 		if mtf.DefValue != wantDef {
-			t.Errorf("expected %q have default %q, got %q", s, wantDef, mtf.DefValue)
+			t.Errorf("flag %q default = %q, want %q", s, mtf.DefValue, wantDef)
 		}
 	}
 }
 
-// TestSchemataIsDefault checks that a run given no schemata flag, config key
-// or environment variable resolves to the schema path, and that each of
-// --schemata=false, unleash.schemata: false in .gremlins.yaml and
-// GREMLINS_UNLEASH_SCHEMATA=false opts out of it.
-func TestSchemataIsDefault(t *testing.T) {
-	// An environment value reaches configuration.Get as a string, and Get
-	// reads a bool by type assertion until go-gremlins/gremlins#216 is fixed,
-	// so "true" from the environment is not asserted here; "false" reads as
-	// the zero value either way.
-	testCases := map[string]struct {
-		args []string
-		cfg  string
-		env  string
-		want bool
+func TestFeatureUnleashRejectsInvalidConfiguration(t *testing.T) {
+	testCases := []struct {
+		name    string
+		workers string
 	}{
-		"no_flag":         {args: nil, want: true},
-		"explicit_off":    {args: []string{"--schemata=false"}, want: false},
-		"explicit_on":     {args: []string{"--schemata"}, want: true},
-		"config_absent":   {cfg: "unleash:\n  workers: 2\n", want: true},
-		"config_off":      {cfg: "unleash:\n  schemata: false\n", want: false},
-		"config_on":       {cfg: "unleash:\n  schemata: true\n", want: true},
-		"env_off":         {env: "false", want: false},
-		"env_over_config": {cfg: "unleash:\n  schemata: true\n", env: "false", want: false},
-		"flag_over_env":   {args: []string{"--schemata"}, env: "false", want: true},
+		{name: "not an integer", workers: "four"},
+		{name: "negative", workers: "-1"},
 	}
 
-	for name, tc := range testCases {
-		t.Run(name, func(t *testing.T) {
-			viper.Reset()
-			t.Cleanup(viper.Reset)
-			if tc.env != "" {
-				t.Setenv("GREMLINS_UNLEASH_SCHEMATA", tc.env)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			configuration.Reset()
+			t.Cleanup(configuration.Reset)
+			if err := configuration.Init([]string{t.TempDir()}); err != nil {
+				t.Fatalf("configuration.Init error = %v, want nil", err)
 			}
-			cPaths := []string{t.TempDir()} // no config file in it
-			if tc.cfg != "" {
-				p := filepath.Join(t.TempDir(), ".gremlins.yaml")
-				if err := os.WriteFile(p, []byte(tc.cfg), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				cPaths = []string{p}
+			t.Setenv("GREMLINS_UNLEASH_WORKERS", tc.workers)
+
+			err := runUnleash(context.Background())(nil, []string{t.TempDir()})
+			if err == nil {
+				t.Fatal("runUnleash error = nil, want an invalid-value error")
 			}
-			c, err := newUnleashCmd(context.Background())
+			if !strings.Contains(err.Error(), configuration.UnleashWorkersKey) {
+				t.Errorf("runUnleash error = %q, want it to name %q", err, configuration.UnleashWorkersKey)
+			}
+		})
+	}
+}
+
+func TestFeatureUnleashRequiresGoModule(t *testing.T) {
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
+	}
+	dir := t.TempDir()
+
+	err := runUnleash(context.Background())(nil, []string{dir})
+	if err == nil || !strings.Contains(err.Error(), "not in a Go module") {
+		t.Errorf("runUnleash(%q) error = %v, want a not-in-a-Go-module error", dir, err)
+	}
+}
+
+func TestFeatureRunBuildCache(t *testing.T) {
+	workDir := filepath.Join(t.TempDir(), "gremlins-1")
+	testCases := []struct {
+		name  string
+		cache string
+		want  string
+	}{
+		{name: "a set GOCACHE keeps its value", cache: "/user/cache", want: "/user/cache"},
+		{name: "an empty GOCACHE selects the work directory cache", want: filepath.Join(workDir, "gocache")},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOCACHE", tc.cache)
+
+			if got := runBuildCache(workDir); got != tc.want {
+				t.Errorf("runBuildCache(%q) = %q, want %q", workDir, got, tc.want)
+			}
+		})
+	}
+	t.Run("an unset GOCACHE selects the work directory cache", func(t *testing.T) {
+		t.Setenv("GOCACHE", "")
+		if err := os.Unsetenv("GOCACHE"); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(workDir, "gocache")
+
+		if got := runBuildCache(workDir); got != want {
+			t.Errorf("runBuildCache(%q) = %q, want %q", workDir, got, want)
+		}
+	})
+}
+
+func TestFeatureUnleashReportsCancellation(t *testing.T) {
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
+	}
+	dir := t.TempDir()
+	goMod := []byte("module example.com/cancel\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), goMod, 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := runUnleash(ctx)(nil, []string{dir})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("runUnleash(cancelled context) error = %v, want %v", err, context.Canceled)
+	}
+	if err != nil && !strings.Contains(err.Error(), "mutation testing cancelled") {
+		t.Errorf("runUnleash(cancelled context) error = %q, want it to report the cancellation", err)
+	}
+}
+
+func TestFeatureModulePath(t *testing.T) {
+	t.Run("relative argument", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("os.Getwd error = %v", err)
+		}
+		want := filepath.Join(cwd, "some", "path")
+
+		got, err := modulePath([]string{filepath.Join("some", "path")})
+		if err != nil || got != want {
+			t.Errorf("modulePath([some/path]) = %q, %v; want %q, nil", got, err, want)
+		}
+	})
+
+	t.Run("current directory", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		want, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("os.Getwd error = %v", err)
+		}
+
+		got, err := modulePath(nil)
+		if err != nil || got != want {
+			t.Errorf("modulePath(nil) = %q, %v; want %q, nil", got, err, want)
+		}
+	})
+
+	t.Run("current directory removed", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("only Linux os.Getwd fails after removal of the current directory")
+		}
+		dir := filepath.Join(t.TempDir(), "removed")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("os.Mkdir(%q) error = %v", dir, err)
+		}
+		t.Chdir(dir)
+		t.Setenv("PWD", "")
+		if err := os.Remove(dir); err != nil {
+			t.Fatalf("os.Remove(%q) error = %v", dir, err)
+		}
+
+		got, err := modulePath(nil)
+		if err == nil {
+			t.Errorf("modulePath(nil) = %q, nil; want an error", got)
+		}
+	})
+}
+
+func TestRegressionUnleashFailsOnUnparsableSource(t *testing.T) {
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
+	}
+	configuration.Set(configuration.UnleashDryRunKey, true)
+
+	// The build constraint keeps broken.go out of the coverage run, so only
+	// the mutant discovery reads and parses it.
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":  "module example.com/broken\n\ngo 1.25\n",
+		"pass.go": "package broken\n\nfunc Pass(a int) bool { return a > 0 }\n",
+		"pass_test.go": "package broken\n\nimport \"testing\"\n\n" +
+			"func TestPass(t *testing.T) {\n\tif !Pass(1) {\n\t\tt.Fail()\n\t}\n}\n",
+		"broken.go": "//go:build ignore\n\npackage broken\n\nfunc broken() {\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := runUnleash(context.Background())(nil, []string{dir})
+	if err == nil || !strings.Contains(err.Error(), "broken.go") {
+		t.Errorf("runUnleash(%q) error = %v, want a parse error that names broken.go", dir, err)
+	}
+}
+
+func TestFeatureUnleashKeepsCallerDirectory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the go command on a temporary module")
+	}
+	testCases := []struct {
+		name string
+		// callerDir and args are relative to the workspace.
+		callerDir string
+		args      []string
+	}{
+		{
+			name:      "relative module argument",
+			callerDir: ".",
+			args:      []string{"mod"},
+		},
+		{
+			name:      "subdirectory invocation",
+			callerDir: filepath.Join("mod", "pkg"),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := newUnleashWorkspace(t)
+			t.Chdir(filepath.Join(workspace, tc.callerDir))
+			callerDir, err := os.Getwd()
 			if err != nil {
-				t.Fatal("newUnleashCmd should not fail")
+				t.Fatalf("os.Getwd error = %v", err)
 			}
-			// Initialised in PreRunE, as gremlins does it just before the
-			// command runs: cobra's initializers are process-global, and one
-			// a root command of another test left behind re-initialises the
-			// configuration from the default paths when this command runs.
-			c.cmd.PreRunE = func(_ *cobra.Command, _ []string) error { return configuration.Init(cPaths) }
-			c.cmd.RunE = func(_ *cobra.Command, _ []string) error { return nil }
-			c.cmd.SetArgs(tc.args)
-			if err := c.cmd.Execute(); err != nil {
-				t.Fatal("Execute should not fail")
+			configuration.Reset()
+			t.Cleanup(configuration.Reset)
+			if err := configuration.Init([]string{t.TempDir()}); err != nil {
+				t.Fatalf("configuration.Init error = %v, want nil", err)
 			}
-			if got := configuration.Get[bool](configuration.UnleashSchemataKey); got != tc.want {
-				t.Errorf("schemata = %v, want %v", got, tc.want)
+			configuration.Set(configuration.UnleashDryRunKey, true)
+			configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
+			configuration.Set(configuration.UnleashOutputKey, "report.json")
+
+			if err := runUnleash(context.Background())(nil, tc.args); err != nil {
+				t.Fatalf("runUnleash(%v) error = %v, want nil", tc.args, err)
+			}
+
+			if got, err := os.Getwd(); err != nil || got != callerDir {
+				t.Errorf("working directory after runUnleash = %q, %v; want %q, nil", got, err, callerDir)
+			}
+			if _, err := os.Stat(filepath.Join(callerDir, "report.json")); err != nil {
+				t.Errorf("report in the caller directory: %v", err)
+			}
+			if callerDir != filepath.Join(workspace, "mod") {
+				if _, err := os.Stat(filepath.Join(workspace, "mod", "report.json")); err == nil {
+					t.Error("report written to the module root, want the caller directory")
+				}
+			}
+		})
+	}
+}
+
+func TestRegressionUnleashFailsWhenReportCannotBeWritten(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the go command on a temporary module")
+	}
+	workspace := newUnleashWorkspace(t)
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
+	}
+	output := filepath.Join(t.TempDir(), "missing-parent", "result.json")
+	configuration.Set(configuration.UnleashDryRunKey, true)
+	configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
+	configuration.Set(configuration.UnleashOutputKey, output)
+
+	modDir := filepath.Join(workspace, "mod")
+	err := runUnleash(context.Background())(nil, []string{modDir})
+	if err == nil || !strings.Contains(err.Error(), output) {
+		t.Errorf("runUnleash(%q) error = %v, want an error that names %q", modDir, err, output)
+	}
+}
+
+// newUnleashWorkspace returns a directory that contains the module mod with
+// one tested package in mod/pkg.
+func newUnleashWorkspace(t *testing.T) string {
+	t.Helper()
+	workspace := t.TempDir()
+	pkgTest := "package pkg\n\nimport \"testing\"\n\n" +
+		"func TestLess(t *testing.T) {\n" +
+		"\tif !Less(1, 2) {\n\t\tt.Error(\"Less(1, 2) = false\")\n\t}\n}\n"
+	files := map[string]string{
+		filepath.Join("mod", "go.mod"):             "module example.com/mod\n\ngo 1.21\n",
+		filepath.Join("mod", "pkg", "pkg.go"):      "package pkg\n\nfunc Less(a, b int) bool { return a < b }\n",
+		filepath.Join("mod", "pkg", "pkg_test.go"): pkgTest,
+	}
+	for name, content := range files {
+		path := filepath.Join(workspace, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("os.MkdirAll error = %v", err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("os.WriteFile error = %v", err)
+		}
+	}
+
+	return workspace
+}
+
+func TestFeatureUnleashRegistersMemoryBudgetFlag(t *testing.T) {
+	c, err := newUnleashCmd(context.Background())
+	if err != nil {
+		t.Fatalf("newUnleashCmd() = %v, want nil", err)
+	}
+	f := c.cmd.Flags().Lookup("memory-budget")
+	if f == nil {
+		t.Fatal("flag memory-budget is not registered")
+	}
+	if got := f.Value.Type(); got != "string" {
+		t.Errorf("memory-budget type = %q, want %q", got, "string")
+	}
+	if f.DefValue != "" {
+		t.Errorf("memory-budget default = %q, want empty", f.DefValue)
+	}
+}
+
+// TestRegressionUnleashCreatesOnlyMutantsThatBuild checks, from the type load
+// to the report, that the run creates no mutant that cannot build and no
+// second mutant with the same change. See
+// docs/adr/0011-mutant-eligibility-type-information.md.
+func TestRegressionUnleashCreatesOnlyMutantsThatBuild(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the go command on a temporary module")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/built\n\ngo 1.25\n",
+		"built.go": "package built\n\nconst n uint = 2\n\n" +
+			"func Ops(a, b int, s, t string, x int64, p bool) (int, string, int64, *int) {\n" +
+			"\ta = -a + b\n" + // 6: unary - and binary +
+			"\ts = s + t\n" + // 7: string +
+			"\ts += t\n" + // 8: string +=
+			"\tx <<= n\n" + // 9: typed constant count
+			"\tx >>= n\n" + // 10: typed constant count
+			"\tq := &a\n" + // 11: unary &
+			"\tswitch {\n\tcase p:\n\t\tbreak\n\t}\n" + // 14: break outside a loop
+			"\treturn a, s, x, q\n}\n",
+		"built_test.go": "package built\n\nimport \"testing\"\n\n" +
+			"func TestOps(t *testing.T) {\n\t_, _, _, _ = Ops(1, 2, \"a\", \"b\", 1, true)\n}\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
+	}
+	outDir := t.TempDir()
+	configuration.Set(configuration.UnleashDryRunKey, true)
+	configuration.Set(configuration.UnleashOutputKey, filepath.Join(outDir, "report.json"))
+	for _, mt := range []mutator.Type{
+		mutator.ArithmeticBase, mutator.InvertNegatives, mutator.InvertAssignments,
+		mutator.RemoveSelfAssignments, mutator.InvertBitwise, mutator.InvertLoopCtrl,
+	} {
+		configuration.Set(configuration.MutantTypeEnabledKey(mt), true)
+	}
+
+	if err := runUnleash(context.Background())(nil, []string{dir}); err != nil {
+		t.Fatalf("runUnleash(%q) error = %v, want nil", dir, err)
+	}
+
+	want := []string{"6 ARITHMETIC_BASE", "6 INVERT_NEGATIVES", "8 REMOVE_SELF_ASSIGNMENTS"}
+	if diff := cmp.Diff(want, reportMutants(t, outDir)); diff != "" {
+		t.Errorf("report mutants mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// reportMutants returns the line and type of each mutant of the JSON report
+// report.json in dir, sorted.
+func reportMutants(t *testing.T, dir string) []string {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("closing the report directory: %v", err)
+		}
+	})
+	data, err := root.ReadFile("report.json")
+	if err != nil {
+		t.Fatalf("reading the report: %v", err)
+	}
+	var got struct {
+		Files []struct {
+			Mutations []struct {
+				Type string `json:"type"`
+				Line int    `json:"line"`
+			} `json:"mutations"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("decoding the report: %v", err)
+	}
+	var lines []string
+	for _, f := range got.Files {
+		for _, m := range f.Mutations {
+			lines = append(lines, fmt.Sprintf("%d %s", m.Line, m.Type))
+		}
+	}
+	slices.Sort(lines)
+
+	return lines
+}
+
+// TestFeatureUnleashDescartesFlags checks the flags of ADR 0012: the
+// --descartes group flag and the flags of the three extreme types. All are
+// boolean flags that are false by default.
+func TestFeatureUnleashDescartesFlags(t *testing.T) {
+	c, err := newUnleashCmd(context.Background())
+	if err != nil {
+		t.Fatalf("newUnleashCmd() error = %v, want nil", err)
+	}
+	for _, name := range []string{"descartes", "extreme-void", "extreme-zero", "extreme-constant"} {
+		t.Run(name, func(t *testing.T) {
+			f := c.cmd.Flags().Lookup(name)
+			if f == nil {
+				t.Fatalf("flags.Lookup(%q) = nil, want a registered flag", name)
+			}
+			if f.Value.Type() != boolType {
+				t.Errorf("flag %q type = %q, want %q", name, f.Value.Type(), boolType)
+			}
+			if f.DefValue != falseValue {
+				t.Errorf("flag %q default = %q, want %q", name, f.DefValue, falseValue)
 			}
 		})
 	}

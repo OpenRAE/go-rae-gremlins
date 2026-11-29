@@ -4,18 +4,30 @@
   "title": "The Gremlins configuration schema",
   "type": "object",
   "properties": {
+    "silent": {
+      "title": "Silent mode",
+      "description": "Suppresses the information output. Error messages stay visible",
+      "type": "boolean",
+      "default": false
+    },
     "unleash": {
       "type": "object",
       "properties": {
-        "silent": {
-          "title": "Silent mode",
-          "description": "All the STDOUT output is suppressed",
+        "dry-run": {
+          "title": "Dry-run mode",
+          "description": "Finds the mutants and reports them without running their tests. The coverage run still runs the tests of the module",
           "type": "boolean",
           "default": false
         },
-        "dry-run": {
-          "title": "Dry-run mode",
-          "description": "Searches for mutants but doesn't execute the tests",
+        "descartes": {
+          "title": "Descartes mode",
+          "description": "Runs only the Descartes extreme mutation types: extreme-void, extreme-zero, and extreme-constant. The other mutation types do not run, and the enabled keys of the mutants do not apply",
+          "type": "boolean",
+          "default": false
+        },
+        "integration": {
+          "title": "Integration mode",
+          "description": "Runs the complete test suite for each mutant, not only the tests of the mutant's package",
           "type": "boolean",
           "default": false
         },
@@ -37,6 +49,30 @@
             "./internal/log,./pkg/..."
           ]
         },
+        "diff": {
+          "title": "Diff",
+          "description": "A Git branch or commit. Gremlins tests only the mutants in the code that changed since the merge base of this reference. Empty tests all the covered mutants",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "origin/main"
+          ]
+        },
+        "exclude-files": {
+          "title": "Exclude files",
+          "description": "Go regular expressions. Gremlins skips each file whose path matches one of them. Gremlins always skips test files",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "examples": [
+            [
+              "_mock\\.go$",
+              "^gen/"
+            ]
+          ]
+        },
         "output": {
           "title": "Output",
           "description": "The output file for machine readable results",
@@ -44,6 +80,76 @@
           "default": "",
           "examples": [
             "output.json"
+          ]
+        },
+        "output-statuses": {
+          "title": "Output statuses",
+          "description": "Prints only the mutants with these statuses to the console: l LIVED, c NOT COVERED, t TIMED OUT, m MEMORY ERROR, k KILLED, v NOT VIABLE, s SKIPPED, r RUNNABLE, e EQUIVALENT. Empty prints all. Gremlins ignores an invalid filter with a warning. The JSON output does not change",
+          "type": "string",
+          "default": "",
+          "pattern": "^[lctmkvsre]*$",
+          "examples": [
+            "lc"
+          ]
+        },
+        "output-diff-statuses": {
+          "title": "Output diff statuses",
+          "description": "Prints the code diff of the printed mutants with these statuses: l LIVED, k KILLED. Empty prints no diff. Gremlins ignores an invalid filter with a warning",
+          "type": "string",
+          "default": "",
+          "pattern": "^[lk]*$",
+          "examples": [
+            "l"
+          ]
+        },
+        "workers": {
+          "title": "Workers",
+          "description": "The number of workers that run mutants in parallel. 0 uses the number of CPUs",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "examples": [
+            4
+          ]
+        },
+        "test-cpu": {
+          "title": "Test CPU",
+          "description": "The number of CPUs that each test run can use. 0 does not set a limit",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "examples": [
+            1
+          ]
+        },
+        "timeout-coefficient": {
+          "title": "Timeout coefficient",
+          "description": "The coefficient that multiplies the coverage run time to give the fallback test timeout. A package with no passing test run uses the fallback timeout. 0 uses the default of 5",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "examples": [
+            10
+          ]
+        },
+        "timeout-safety-margin": {
+          "title": "Timeout safety margin",
+          "description": "The multiplier of the longest passing test run of a package that gives the test timeout of that package. The timeout is never longer than the fallback timeout. 0 uses the default of 2",
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "examples": [
+            3
+          ]
+        },
+        "memory-budget": {
+          "title": "Memory budget",
+          "description": "The memory that all the mutant test runs can use together, as a positive byte count with an optional K, M, G, or T binary unit. An empty value uses the smaller of 1G and half of the available memory",
+          "type": "string",
+          "default": "",
+          "pattern": "^(0*[1-9][0-9]*[KMGT]?)?$",
+          "examples": [
+            "2G"
           ]
         },
         "threshold": {
@@ -55,7 +161,7 @@
           "properties": {
             "efficacy": {
               "title": "Test efficacy",
-              "description": "Test efficacy threshold",
+              "description": "The test efficacy percentage under which Gremlins exits with an error. 0 disables the check",
               "type": "number",
               "default": 0,
               "minimum": 0,
@@ -67,7 +173,7 @@
             },
             "mutant-coverage": {
               "title": "Mutant-coverage",
-              "description": "Mutant coverage threshold",
+              "description": "The mutant coverage percentage under which Gremlins exits with an error. 0 disables the check",
               "type": "number",
               "default": 0,
               "minimum": 0,
@@ -88,9 +194,6 @@
         "arithmetic-base": {
           "title": "The arithmetic-base Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -102,9 +205,6 @@
         "conditionals-boundary": {
           "title": "The conditionals-boundary Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -116,9 +216,6 @@
         "conditionals-negation": {
           "title": "The conditionals-negation Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -130,9 +227,6 @@
         "increment-decrement": {
           "title": "The increment-decrement Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -144,9 +238,6 @@
         "invert-negatives": {
           "title": "The invert-negatives Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -158,9 +249,6 @@
         "invert-loopctrl": {
           "title": "The invert-loopctrl Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -172,9 +260,6 @@
         "invert-assignments": {
           "title": "The invert-assignments Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -186,9 +271,6 @@
         "invert-bitwise": {
           "title": "The invert-bitwise Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -200,9 +282,17 @@
         "invert-bwassign": {
           "title": "The invert-bwassign Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "invert-logical": {
+          "title": "The invert-logical Schema",
+          "type": "object",
           "properties": {
             "enabled": {
               "title": "The enabled Schema",
@@ -214,9 +304,39 @@
         "remove-self-assignments": {
           "title": "The remove-self-assignments Schema",
           "type": "object",
-          "required": [
-            "enabled"
-          ],
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "extreme-void": {
+          "title": "The extreme-void Schema",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "extreme-zero": {
+          "title": "The extreme-zero Schema",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "extreme-constant": {
+          "title": "The extreme-constant Schema",
+          "type": "object",
           "properties": {
             "enabled": {
               "title": "The enabled Schema",

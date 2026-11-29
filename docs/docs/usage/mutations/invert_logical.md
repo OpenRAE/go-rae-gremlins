@@ -4,17 +4,19 @@ title: Invert logical
 
 # Invert logical operators
 
-_Invert logical operators_ will perform inversions on logical operators.
+`INVERT_LOGICAL` changes a logical operator.
+For a logical NOT, the mutation adds a second `!` in front of the operand.
+The mutant then has the value of the operand. Go evaluates the operand one time.
 
 ## Mutation table
 
 [//]: # (@formatter:off)
 
-| Orig | Mutation |
-|:----:|:--------:|
-| &&   | \|\|     |
-| \|\| | &&       |
-
+| Original | Mutated |
+|:--------:|:-------:|
+| &&       | \|\|    |
+| \|\|     | &&      |
+| !        | !!      |
 
 [//]: # (@formatter:on)
 
@@ -32,10 +34,16 @@ _Invert logical operators_ will perform inversions on logical operators.
     a := true || false
     ```
 
-[//]: # (@formatter:off)
-!!! note "These mutants trip `go vet`, and are generated anyway"
-    `name == a || name == b` inverted to `&&` is what `go vet`'s `bools` analyzer calls
-    "suspect and", and `go test` turns that into `FAIL pkg [build failed]` before any test runs.
-    The mutant is legal Go and a real change of behaviour, so Gremlins generates it and runs the
-    mutated tests with `-vet=off`. See [about mutations](index.md#mutants-gremlins-does-not-generate).
-[//]: # (@formatter:on)
+The next example shows the mutation of a logical NOT.
+
+=== "Original"
+
+    ```go
+    b := !a
+    ```
+
+=== "Mutated"
+
+    ```go
+    b := !!a
+    ```
