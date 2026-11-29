@@ -1,36 +1,49 @@
 # Workers
 
-Gremlins works in parallel mode. It uses some sensible defaults, but it may be necessary to tweak them in your specific
-use case. Finding the correct settings mandates a little trial and error, and we are still learning how to get the most
-of it.
+This guide helps you tune the parallel test runs of Gremlins.
+The defaults are correct for most modules. Change them when too many mutants are `TIMED OUT`.
+For the exact behavior of each flag, see the [unleash reference](index.md#flags).
 
-The first setting you should be aware of is the number of _workers_ (`--workers`). By default, Gremlins uses the number
-of available CPU cores. This value is correct most of the time, but if you notice an excessive number of mutations going
-into `TIMED OUT`, you may try to decrease this value.
+## Find the correct settings
 
-If you decrease this value, you may also try to increase the number of CPU cores available to each test
-run (`--test-cpu`). This is equivalent to the `-cpu` flag of the Go test tool, but for each mutation test. Gremlins
-doesn't enforce this by default.
+A machine with too much load makes test runs slower, so more mutants get the `TIMED OUT` status.
+Tune the settings until the number of `TIMED OUT` mutants is low and the same in each run.
+To get a reference result, run Gremlins with one worker:
 
-A rule of thumb may be setting it so that the sum of _workers_ and _test CPU_ is equal to the total number of cores of
-of the machine.
+```shell
+gremlins unleash --workers=1
+```
 
-The symptom of a run excessively stressed is the number of mutants going into `TIMED OUT`. You should tweak the two
-values above until your runs stabilize on a low and constant number of `TIMED OUT` mutants. To understand what could be
-your correct value, you can run Gremlins with a single worker and see the results.
+## Workers and test CPU
+
+The number of workers (`--workers`) is the number of mutants that Gremlins tests at the same time.
+By default, Gremlins uses the number of logical CPUs. This value is correct most of the time.
+If too many mutants are `TIMED OUT`, decrease this value.
+
+The test CPU value (`--test-cpu`) sets `GOMAXPROCS` for the tests of each test run, through the `-cpu` flag of `go test`.
+By default, Gremlins does not set it. It is not a limit on the CPU use of the process.
+If you decrease the number of workers, you can increase the test CPU value.
+
+Each worker runs one test run, and each test run can use up to the test CPU value of CPUs.
+So make the product of the workers and the test CPU value not more than the number of CPUs of the machine.
 
 ## Timeout coefficient
 
-Another setting you may want to tweak is the _timeout coefficient_. This is the multiplier used to increase the
-estimated time it takes to do a run of the tests. The default value should be ok, but if you see too much tests timing
-out, then you may try to play a little with this value. Don't increase it too much though, or the run might become
-excessively slow. At the moment, it defaults to 3.
+The timeout coefficient (`--timeout-coefficient`) multiplies the time of the coverage run.
+The result is the fallback timeout of each test run.
+A package uses the fallback timeout until one of its test runs passes. The default coefficient is 5.
 
-If your test suite takes a lot of time to run, you may want to tweak this setting to _decrease_ the coefficient. We are
-thinking of a dynamic way to set this, but it is not clear yet the correct algorithm to use.
+If your tests take a long time, a lower coefficient can make a mutant that does not end stop sooner.
+
+## Timeout safety margin
+
+After a test run of a package passes, the package uses an adaptive timeout.
+This timeout is the longest passing test run of the package multiplied by the timeout safety margin (`--timeout-safety-margin`).
+The default margin is 2. A larger coefficient does not increase the adaptive timeout.
+If too many mutants are `TIMED OUT`, increase the margin or decrease the number of workers.
 
 ## Integration mode
 
-_Integration mode_ is quite heavy on the CPU in parallel mode. For this reason, Gremlins halves the values for workers
-and _test CPU_ if it is running in _integration mode_. So, if you set, for example, 4 workers, it will run effectively
-with 2. And same goes for _test CPU_.
+Integration mode runs the tests of all the packages for each mutant, so it uses more CPU.
+For this reason, Gremlins halves the workers and the test CPU values that are more than 1.
+For example, if you set 4 workers, Gremlins runs 2.
