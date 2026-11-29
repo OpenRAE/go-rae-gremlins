@@ -8,10 +8,13 @@ gremlins unleash [path] [flags]
 
 `path` is a directory in a Go module. The default is the current directory.
 Gremlins finds the module root from `path` and tests the mutants in `path` and its subdirectories.
+`path` can also be the package pattern `<dir>/...`, which tests the same mutants as `<dir>`.
+Gremlins stops with an error before the coverage run when `path` is not an existing directory or a `<dir>/...` pattern of one.
 
 ```shell
 gremlins unleash
 gremlins unleash ./internal/engine
+gremlins unleash ./...
 ```
 
 If the module build needs tags, use [`--tags`](#tags):

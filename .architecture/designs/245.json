@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "issue": 245,
+  "summary": "Accept a ./... target and reject a target that is not a module directory. modulePath in cmd/unleash.go resolves the unleash path argument before gomodule.Init and the coverage run. It removes a trailing /... from the target, so <dir>/... selects the same directory as <dir>. A target with another ... wildcard, a target that does not exist, and a target that is not a directory stop the run with an error that names the target. gomodule.Init then gets only an existing directory, so CallingDir is never a package pattern. Each rejected target already failed before, later and with a misleading error, so the CLI change is compatible. The diff selection with a <dir>/... target then uses the same git -C <dir> diff --relative call as #217 for a directory target, which completes go-gremlins/gremlins#278. The unleash command page tells the accepted target forms. No internal dependency, flag, configuration key, report field, or exit code changes.",
+  "changes": [
+    {
+      "package": "cmd",
+      "imports": [
+        "cmd/internal/flags",
+        "internal/configuration",
+        "internal/coverage",
+        "internal/diff",
+        "internal/engine",
+        "internal/engine/workdir",
+        "internal/exclusion",
+        "internal/gomodule",
+        "internal/log",
+        "internal/mutator",
+        "internal/report",
+        "internal/typeinfo"
+      ],
+      "test_imports": [
+        "cmd/internal/flags",
+        "internal/configuration",
+        "internal/mutator",
+        "internal/report"
+      ]
+    }
+  ],
+  "contracts": [
+    "cli"
+  ],
+  "contract_changes": {
+    "cli": "compatible"
+  },
+  "policies": [],
+  "trust_boundaries": "The change reads the operator-supplied path argument and calls os.Stat on it, with the permissions of the operator. It adds no subprocess, download, file write, credential, destination, or provider. Development checks stay local or in existing CI. The other entries restate the unchanged modeled boundaries.",
+  "conflicts": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}
