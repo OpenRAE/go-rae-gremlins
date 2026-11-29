@@ -45,41 +45,56 @@ type diffReport struct {
 }
 
 // TestRegressionUnleashDiffSelectsNestedModule runs unleash --diff from the
-// root of a Git repository on a module in a subdirectory. The mutant on the
-// changed line must be runnable, and the mutant on the unchanged line must
-// stay skipped.
+// root of a Git repository on a module in a subdirectory, with each target
+// form. The mutant on the changed line must be runnable, and the mutant on the
+// unchanged line must stay skipped.
 func TestRegressionUnleashDiffSelectsNestedModule(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs the go and git commands on a temporary repository")
 	}
-	workspace := newUnleashWorkspace(t)
-	pkgFile := filepath.Join(workspace, "mod", "pkg", "pkg.go")
-	writeTestFile(t, pkgFile, diffPkgSource)
-	commitWorkspace(t, workspace)
-	writeTestFile(t, pkgFile, diffPkgChanged)
-	t.Chdir(workspace)
-
-	configuration.Reset()
-	t.Cleanup(configuration.Reset)
-	if err := configuration.Init([]string{t.TempDir()}); err != nil {
-		t.Fatalf("configuration.Init error = %v, want nil", err)
+	testCases := []struct {
+		name   string
+		target string
+		// fileName is the name of the changed file in the report, relative to
+		// the target.
+		fileName string
+	}{
+		{name: "module directory", target: workspaceModule, fileName: "pkg/pkg.go"},
+		{name: "package directory", target: workspaceModule + "/pkg", fileName: "pkg.go"},
+		{name: "package pattern", target: workspaceModule + "/pkg/...", fileName: "pkg.go"},
 	}
-	outDir := t.TempDir()
-	configuration.Set(configuration.UnleashDryRunKey, true)
-	configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
-	configuration.Set(configuration.UnleashDiffRef, "HEAD")
-	configuration.Set(configuration.UnleashOutputKey, filepath.Join(outDir, "report.json"))
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := newUnleashWorkspace(t)
+			pkgFile := filepath.Join(workspace, workspaceModule, "pkg", "pkg.go")
+			writeTestFile(t, pkgFile, diffPkgSource)
+			commitWorkspace(t, workspace)
+			writeTestFile(t, pkgFile, diffPkgChanged)
+			t.Chdir(workspace)
 
-	if err := runUnleash(context.Background())(nil, []string{"mod"}); err != nil {
-		t.Fatalf("runUnleash(mod) error = %v, want nil", err)
-	}
+			configuration.Reset()
+			t.Cleanup(configuration.Reset)
+			if err := configuration.Init([]string{t.TempDir()}); err != nil {
+				t.Fatalf("configuration.Init error = %v, want nil", err)
+			}
+			outDir := t.TempDir()
+			configuration.Set(configuration.UnleashDryRunKey, true)
+			configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
+			configuration.Set(configuration.UnleashDiffRef, "HEAD")
+			configuration.Set(configuration.UnleashOutputKey, filepath.Join(outDir, "report.json"))
 
-	got := mutantStatuses(t, outDir, "pkg/pkg.go")
-	want := map[int]string{3: "RUNNABLE", 5: "SKIPPED"}
-	for line, status := range want {
-		if got[line] != status {
-			t.Errorf("pkg/pkg.go:%d status = %q, want %q (all: %v)", line, got[line], status, got)
-		}
+			if err := runUnleash(context.Background())(nil, []string{tc.target}); err != nil {
+				t.Fatalf("runUnleash(%s) error = %v, want nil", tc.target, err)
+			}
+
+			got := mutantStatuses(t, outDir, tc.fileName)
+			want := map[int]string{3: "RUNNABLE", 5: "SKIPPED"}
+			for line, status := range want {
+				if got[line] != status {
+					t.Errorf("%s:%d status = %q, want %q (all: %v)", tc.fileName, line, got[line], status, got)
+				}
+			}
+		})
 	}
 }
 
