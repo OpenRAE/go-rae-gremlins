@@ -457,8 +457,15 @@ func writeFiles(t *testing.T, root string, files map[string]string) {
 
 const expectedTimeout = 10 * time.Second
 
-// goTestProcessEnv makes the test binary run as a helper child.
-const goTestProcessEnv = "GO_TEST_PROCESS=1"
+// helperEnv returns the environment of a helper process. A helper process
+// is the test binary that acts as a fake go command. GORACE=atexit_sleep_ms=0
+// stops the race detector wait of 1 second when a race-instrumented process
+// exits. A helper process gives a fixed answer and exits, so it has no race
+// for the wait to report. The test binary that starts the helpers keeps the
+// default wait.
+func helperEnv() []string {
+	return []string{"GO_TEST_PROCESS=1", "GORACE=atexit_sleep_ms=0"}
+}
 
 type commandHolder struct {
 	cmd     *exec.Cmd
@@ -971,7 +978,7 @@ func fakeExecCommandSuccess(ctx context.Context, command string, args ...string)
 	cs = append(cs, args...)
 	// #nosec G204 G702 - We are in tests, we don't care
 	cmd := exec.CommandContext(ctx, os.Args[0], cs...)
-	cmd.Env = []string{goTestProcessEnv}
+	cmd.Env = helperEnv()
 
 	return cmd
 }
@@ -1028,7 +1035,7 @@ func fakeExecCommandAllocates(ctx context.Context, command string, args ...strin
 func getCmd(ctx context.Context, cs []string) *exec.Cmd {
 	// #nosec G204 G702 - We are in tests, we don't care
 	cmd := exec.CommandContext(ctx, os.Args[0], cs...)
-	cmd.Env = []string{goTestProcessEnv}
+	cmd.Env = helperEnv()
 
 	return cmd
 }
