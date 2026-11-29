@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "issue": 244,
+  "summary": "Stop the race detector exit wait in each test helper process. The internal/coverage and internal/engine tests start the test binary again as a fake go command. A new test function helperEnv in each package gives the helper environment GO_TEST_PROCESS=1 and GORACE=atexit_sleep_ms=0. The race detector then does not wait 1 second when a helper exits. The test binary that starts the helpers keeps the default wait. Only test files change. No internal dependency, CLI flag, configuration key, JSON report field, or exit code changes.",
+  "changes": [
+    {
+      "package": "internal/coverage"
+    },
+    {
+      "package": "internal/engine"
+    }
+  ],
+  "contracts": [],
+  "contract_changes": {},
+  "policies": [],
+  "trust_boundaries": "The change adds one environment variable to existing test helper subprocesses. It adds no subprocess, download, file write, credential, destination, or provider. Development checks stay local or in existing CI. The other entries restate the unchanged modeled boundaries.",
+  "conflicts": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}

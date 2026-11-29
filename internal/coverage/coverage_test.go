@@ -359,6 +359,16 @@ func TestCoverageProcessFailure(_ *testing.T) {
 
 type execContext = func(ctx context.Context, name string, args ...string) *exec.Cmd
 
+// helperEnv returns the environment of a helper process. A helper process
+// is the test binary that acts as a fake go command. GORACE=atexit_sleep_ms=0
+// stops the race detector wait of 1 second when a race-instrumented process
+// exits. A helper process gives a fixed answer and exits, so it has no race
+// for the wait to report. The test binary that starts the helpers keeps the
+// default wait.
+func helperEnv() []string {
+	return []string{"GO_TEST_PROCESS=1", "GORACE=atexit_sleep_ms=0"}
+}
+
 func fakeExecCommandSuccess(t *testing.T, got *commandHolder) execContext {
 	t.Helper()
 
@@ -367,7 +377,7 @@ func fakeExecCommandSuccess(t *testing.T, got *commandHolder) execContext {
 		cs = append(cs, args...)
 		// #nosec G204 G702 - We are in tests, we don't care
 		cmd := exec.CommandContext(ctx, os.Args[0], cs...)
-		cmd.Env = []string{"GO_TEST_PROCESS=1"}
+		cmd.Env = helperEnv()
 		if got != nil {
 			got.events = append(got.events, struct {
 				cmd     *exec.Cmd
@@ -392,7 +402,7 @@ func fakeExecCommandFailure(t *testing.T, run int) execContext {
 		cs = append(cs, args...)
 		// #nosec G204 G702 - We are in tests, we don't care
 		cmd := exec.CommandContext(ctx, os.Args[0], cs...)
-		cmd.Env = []string{"GO_TEST_PROCESS=1"}
+		cmd.Env = helperEnv()
 		executed++
 
 		return cmd
