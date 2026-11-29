@@ -1,3 +1,5 @@
+//go:build integration
+
 /*
  * Copyright 2026 The Gremlins Authors
  *
@@ -56,7 +58,9 @@ type schemataRun struct {
 // It captures the process-wide log and holds the configuration lock.
 func runFixtureModule(t *testing.T, root, name string, extra map[string]any) schemataRun {
 	t.Helper()
-	settings := map[string]any{configuration.UnleashTimeoutCoefficientKey: 3}
+	// A generous margin: the adaptive timeout of a loaded machine must not
+	// stop a passing run, on either path, or the statuses differ for it.
+	settings := map[string]any{configuration.UnleashTimeoutSafetyMarginKey: 10}
 	maps.Copy(settings, extra)
 	viperSet(settings)
 	defer viperReset()

@@ -60,12 +60,12 @@ func Name(b bool) (string, bool) { return "n", !b }
 func Ptr(x int) *int { return &x }
 `
 
-// TestSpecEditsAgreeWithMutate holds the edit of each spec to its AST edit,
+// TestFeatureSpecEditsAgreeWithMutate holds the edit of each spec to its AST edit,
 // over the operator fixtures and the extreme shapes: a spec gives an edit
 // exactly where it is eligible, and the edit describes what mutate does. The
 // schema build compiles the edit, so a spec whose edit and mutate disagree
 // would place a mutant that is not the mutant the go test path runs.
-func TestSpecEditsAgreeWithMutate(t *testing.T) {
+func TestFeatureSpecEditsAgreeWithMutate(t *testing.T) {
 	t.Parallel()
 	sources := map[string][]byte{"extreme.go": []byte(specEditSource)}
 	entries, err := os.ReadDir("testdata/fixtures")
@@ -168,7 +168,7 @@ func checkSpecEdit(t *testing.T, set *token.FileSet, s spec, n *NodeToken) {
 	}
 }
 
-func TestSchemataSkipReason(t *testing.T) {
+func TestFeatureSchemataSkipReason(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
 		dealer MutantExecutorDealer
@@ -189,16 +189,16 @@ func TestSchemataSkipReason(t *testing.T) {
 	}
 }
 
-func TestPackageDir(t *testing.T) {
+func TestFeaturePackageDir(t *testing.T) {
 	t.Parallel()
-	d := MutantExecutorDealer{mod: gomodule.GoModule{Name: "example.com/m"}}
+	d := MutantExecutorDealer{mod: gomodule.GoModule{Name: modulePath}}
 	root := filepath.Join(string(filepath.Separator), "copy")
 	cases := map[string]struct {
 		pkg  string
 		want string
 		ok   bool
 	}{
-		"module_root":    {pkg: "example.com/m", want: root, ok: true},
+		"module_root":    {pkg: modulePath, want: root, ok: true},
 		"subpackage":     {pkg: "example.com/m/a", want: filepath.Join(root, "a"), ok: true},
 		"nested":         {pkg: "example.com/m/a/b", want: filepath.Join(root, "a", "b"), ok: true},
 		"other_module":   {pkg: "example.com/other"},
@@ -218,7 +218,7 @@ func TestPackageDir(t *testing.T) {
 	}
 }
 
-func TestShortReason(t *testing.T) {
+func TestFeatureShortReason(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("é", 150) // 300 bytes, two to a rune
 	cases := map[string]struct {
@@ -238,10 +238,10 @@ func TestShortReason(t *testing.T) {
 	}
 }
 
-// TestSchemaEnv checks the environment of a schema test binary: the active
+// TestFeatureSchemaEnv checks the environment of a schema test binary: the active
 // mutant once, whatever the environment of Gremlins holds, the overlay after
 // the GOFLAGS of the user, and the GOTMPDIR and GOCACHE of a go test run.
-func TestSchemaEnv(t *testing.T) {
+func TestFeatureSchemaEnv(t *testing.T) {
 	t.Setenv(schemata.MutantEnv, "99")
 	t.Setenv("GOFLAGS", "-mod=mod")
 	d := MutantExecutorDealer{wdDealer: workDirStub("/work"), buildCache: "/cache"}
@@ -269,7 +269,7 @@ func TestSchemaEnv(t *testing.T) {
 	}
 }
 
-func TestTestBinaryArgs(t *testing.T) {
+func TestFeatureTestBinaryArgs(t *testing.T) {
 	t.Parallel()
 	d := MutantExecutorDealer{testCPU: 3}
 	got := d.testBinaryArgs(10 * time.Second)
@@ -282,9 +282,9 @@ func TestTestBinaryArgs(t *testing.T) {
 	}
 }
 
-// TestRunBinaryClassifies runs stand-ins for a test binary and requires each
+// TestFeatureRunBinaryClassifies runs stand-ins for a test binary and requires each
 // classified as runTests classifies a go test run.
-func TestRunBinaryClassifies(t *testing.T) {
+func TestFeatureRunBinaryClassifies(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("the stand-ins are /bin/sh scripts and the memory limit reads /proc")
@@ -347,22 +347,22 @@ func TestRunBinaryClassifies(t *testing.T) {
 	}
 }
 
-// TestTakeSnippetsMatchesApply takes the snippets of a mutant without Apply,
+// TestFeatureTakeSnippetsMatchesApply takes the snippets of a mutant without Apply,
 // and requires them to be the snippets Apply takes, with the file unchanged
 // and the shared AST put back.
-func TestTakeSnippetsMatchesApply(t *testing.T) {
+func TestFeatureTakeSnippetsMatchesApply(t *testing.T) {
 	t.Parallel()
 	src := []byte("package p\n\nfunc F(a, b int) bool {\n\treturn a < b\n}\n")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "p.go"), src, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, moduleFile), src, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	set := token.NewFileSet()
-	file, err := parser.ParseFile(set, "p.go", src, parser.ParseComments)
+	file, err := parser.ParseFile(set, moduleFile, src, parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pf := &parsedFile{set: set, file: file, name: "p.go"}
+	pf := &parsedFile{set: set, file: file, name: moduleFile}
 	var node *NodeToken
 	inspectTokens(file, fileScope{}, func(n *NodeToken) bool {
 		if n.fn == nil && node == nil {
@@ -387,7 +387,7 @@ func TestTakeSnippetsMatchesApply(t *testing.T) {
 	if string(after) != string(before) {
 		t.Errorf("takeSnippets changed the shared AST:\n%s", after)
 	}
-	onDisk, err := fs.ReadFile(os.DirFS(dir), "p.go")
+	onDisk, err := fs.ReadFile(os.DirFS(dir), moduleFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestTakeSnippetsMatchesApply(t *testing.T) {
 	}
 }
 
-func TestCollect(t *testing.T) {
+func TestFeatureCollect(t *testing.T) {
 	t.Parallel()
 	muts := []mutator.Mutator{&mutant{mt: mutator.ArithmeticBase}, &mutant{mt: mutator.InvertNegatives}}
 	got, ok := collect(context.Background(), feed(muts))
@@ -425,10 +425,10 @@ func TestCollect(t *testing.T) {
 	}
 }
 
-// TestWriteOverlayFile checks the overlay of a module copy: each rewritten
+// TestFeatureWriteOverlayFile checks the overlay of a module copy: each rewritten
 // file under the copy and under the build directory points at the rewritten
 // source, and a path that GOFLAGS cannot hold is refused.
-func TestWriteOverlayFile(t *testing.T) {
+func TestFeatureWriteOverlayFile(t *testing.T) {
 	t.Parallel()
 	b := &schemata.Build{Dir: "/build", Src: "/src", Rewritten: []string{filepath.Join("a", "a.go"), "zz_g_schema.go"}}
 	p, err := writeOverlayFile(b, "/copy", t.TempDir())

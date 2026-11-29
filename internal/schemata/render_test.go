@@ -51,7 +51,7 @@ func wrap(s Site, inner func(ast.Node) string) (string, error) {
 	return "W(" + inner(s.Node) + ")", nil
 }
 
-func TestRender(t *testing.T) {
+func TestFeatureRender(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
 		src     string
@@ -192,7 +192,7 @@ func TestRender(t *testing.T) {
 	}
 }
 
-func TestRenderPreservesLineNumbers(t *testing.T) {
+func TestFeatureRenderPreservesLineNumbers(t *testing.T) {
 	t.Parallel()
 	src := "package p\n\n" +
 		"// keep me\n" +
@@ -251,7 +251,7 @@ type span struct{ pos, end token.Pos }
 func (s span) Pos() token.Pos { return s.pos }
 func (s span) End() token.Pos { return s.end }
 
-func TestRenderRejectsMalformedSites(t *testing.T) {
+func TestFeatureRenderRejectsMalformedSites(t *testing.T) {
 	t.Parallel()
 	const src = "abcdefghij"
 	cases := map[string]struct {
@@ -293,10 +293,10 @@ func TestRenderRejectsMalformedSites(t *testing.T) {
 	}
 }
 
-// TestRewriterInnerOutsideTheSite checks that inner, asked for a node
+// TestFeatureRewriterInnerOutsideTheSite checks that inner, asked for a node
 // outside the site being rewritten, returns that node's original text, even
 // where another site lies inside it.
-func TestRewriterInnerOutsideTheSite(t *testing.T) {
+func TestFeatureRewriterInnerOutsideTheSite(t *testing.T) {
 	t.Parallel()
 	const src = "package p\nfunc f(a, b, c, d int) { g(a+b, c-d) }\n"
 	fset := token.NewFileSet()
@@ -323,7 +323,7 @@ func TestRewriterInnerOutsideTheSite(t *testing.T) {
 	}
 }
 
-func TestRenderRejectsSitesFromAnotherFile(t *testing.T) {
+func TestFeatureRenderRejectsSitesFromAnotherFile(t *testing.T) {
 	t.Parallel()
 	const aSrc = "package p\nvar x = 1 + 2\n"
 	cases := map[string]struct {

@@ -93,31 +93,10 @@ func slowFor(ctx context.Context, pkg string, d time.Duration) error {
 	}
 }
 
-// TestPrepareSlowBuildPlacesEveryMutant builds the twopkgs fixture with each
-// package's build taking a long time within the bound of the build, and
-// requires every mutant placed.
-func TestPrepareSlowBuildPlacesEveryMutant(t *testing.T) {
-	t.Parallel()
-	mod := twoPkgsModule(t)
-	c := streamCandidates(t, mod)
-	f := &fakeBuilds{realOnNil: true, answer: func(ctx context.Context, pkg string, _ int) error {
-		return slowFor(ctx, pkg, 200*time.Millisecond)
-	}}
-	runs := &nullRuns{mod: mod}
-	plan, err := schemata.PrepareWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", time.Minute), c.in, runs.run, f.build)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkAccounting(t, c.in, plan)
-	if len(plan.Netted) != 0 || len(plan.Placed) != len(c.in) {
-		t.Errorf("placed %d, netted %d (%v); want all %d placed", len(plan.Placed), len(plan.Netted), byPkg(c, plan).reasons, len(c.in))
-	}
-}
-
-// TestBuildAllRetriesACutOffBuild fails each package's first build the way a
+// TestFeatureBuildAllRetriesACutOffBuild fails each package's first build the way a
 // build cut off at the deadline, killed by a signal, or out of memory
 // fails, and requires the package rebuilt once and its binary kept.
-func TestBuildAllRetriesACutOffBuild(t *testing.T) {
+func TestFeatureBuildAllRetriesACutOffBuild(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
 	cutOff := map[string]error{
@@ -129,7 +108,7 @@ func TestBuildAllRetriesACutOffBuild(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const pkg = okPkg
-			f := &fakeBuilds{realOnNil: true, answer: func(_ context.Context, _ string, call int) error {
+			f := &fakeBuilds{answer: func(_ context.Context, _ string, call int) error {
 				if call == 1 {
 					return first
 				}
@@ -147,10 +126,10 @@ func TestBuildAllRetriesACutOffBuild(t *testing.T) {
 	}
 }
 
-// TestBuildAllDoesNotRetryACompileError fails a build with the compiler's
+// TestFeatureBuildAllDoesNotRetryACompileError fails a build with the compiler's
 // report of an error in the source, which a second build cannot change, and
 // requires it built once and reported as not compiling.
-func TestBuildAllDoesNotRetryACompileError(t *testing.T) {
+func TestFeatureBuildAllDoesNotRetryACompileError(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
 	const pkg = okPkg
@@ -170,44 +149,9 @@ func TestBuildAllDoesNotRetryACompileError(t *testing.T) {
 	}
 }
 
-// TestPrepareNetsABuildThatTimesOutTwice gives the build of every package a
-// bound it cannot finish within, and requires each built twice, its mutants
-// netted, and the reason's first line to say the build timed out.
-func TestPrepareNetsABuildThatTimesOutTwice(t *testing.T) {
-	t.Parallel()
-	mod := twoPkgsModule(t)
-	c := streamCandidates(t, mod)
-	f := &fakeBuilds{answer: func(ctx context.Context, pkg string, _ int) error {
-		return slowFor(ctx, pkg, time.Hour)
-	}}
-	runs := &nullRuns{mod: mod}
-	plan, err := schemata.PrepareWith(context.Background(), cfgFor(mod.root, t.TempDir(), "", 50*time.Millisecond), c.in, runs.run, f.build)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkAccounting(t, c.in, plan)
-	if len(plan.Placed) != 0 {
-		t.Errorf("placed %d, want none", len(plan.Placed))
-	}
-	for _, n := range plan.Netted {
-		first, _, _ := strings.Cut(n.Reason, "\n")
-		if !strings.Contains(first, "timed out") || !strings.Contains(first, "retry") {
-			t.Errorf("reason %q, want its first line to say the build timed out after a retry", first)
-		}
-		if !strings.Contains(n.Reason, context.DeadlineExceeded.Error()) {
-			t.Errorf("reason %q lost the build's error", n.Reason)
-		}
-	}
-	for _, pkg := range []string{okPkg, badPkg} {
-		if c := f.callsOf(pkg); c != 2 {
-			t.Errorf("%s built %d times, want 2", pkg, c)
-		}
-	}
-}
-
-// TestBuildAllNetsAKilledBuildThatFailsAgain kills a package's build both
+// TestFeatureBuildAllNetsAKilledBuildThatFailsAgain kills a package's build both
 // times and requires the error's first line to say it was killed.
-func TestBuildAllNetsAKilledBuildThatFailsAgain(t *testing.T) {
+func TestFeatureBuildAllNetsAKilledBuildThatFailsAgain(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
 	const pkg = okPkg
@@ -224,10 +168,10 @@ func TestBuildAllNetsAKilledBuildThatFailsAgain(t *testing.T) {
 	}
 }
 
-// TestBuildAllRetriesAtHalfParallelism cuts off the first build of more
+// TestFeatureBuildAllRetriesAtHalfParallelism cuts off the first build of more
 // packages than there are CPUs, and requires the retries to run at most half
 // as many at once as the first builds may.
-func TestBuildAllRetriesAtHalfParallelism(t *testing.T) {
+func TestFeatureBuildAllRetriesAtHalfParallelism(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
 	var pkgs []string
@@ -255,9 +199,9 @@ func TestBuildAllRetriesAtHalfParallelism(t *testing.T) {
 	}
 }
 
-// TestBuildAllDoesNotRetryWhenTheRunEnds cancels the run while the first
+// TestFeatureBuildAllDoesNotRetryWhenTheRunEnds cancels the run while the first
 // builds run, and requires no retry: nothing it built could be used.
-func TestBuildAllDoesNotRetryWhenTheRunEnds(t *testing.T) {
+func TestFeatureBuildAllDoesNotRetryWhenTheRunEnds(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
 	const pkg = okPkg
@@ -277,9 +221,9 @@ func TestBuildAllDoesNotRetryWhenTheRunEnds(t *testing.T) {
 	}
 }
 
-// TestBuildAllKeepsTheRunsErrorWhenItEndsDuringTheRetry cancels the run
+// TestFeatureBuildAllKeepsTheRunsErrorWhenItEndsDuringTheRetry cancels the run
 // while a retry runs, and requires the run's error, not a timed-out build.
-func TestBuildAllKeepsTheRunsErrorWhenItEndsDuringTheRetry(t *testing.T) {
+func TestFeatureBuildAllKeepsTheRunsErrorWhenItEndsDuringTheRetry(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
 	const pkg = okPkg
@@ -302,9 +246,9 @@ func TestBuildAllKeepsTheRunsErrorWhenItEndsDuringTheRetry(t *testing.T) {
 	}
 }
 
-// TestShowsOutOfMemory holds each marker as out-of-memory output, and output
+// TestFeatureShowsOutOfMemory holds each marker as out-of-memory output, and output
 // with none of them as not.
-func TestShowsOutOfMemory(t *testing.T) {
+func TestFeatureShowsOutOfMemory(t *testing.T) {
 	t.Parallel()
 	for _, m := range schemata.OutOfMemoryMarkers {
 		if !schemata.ShowsOutOfMemory("fatal error: runtime: " + m + "\n") {

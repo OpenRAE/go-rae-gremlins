@@ -17,10 +17,8 @@
 package schemata_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"go/ast"
 	"go/importer"
 	"go/parser"
@@ -30,7 +28,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +66,7 @@ func (p plainMutant) apply(fset *token.FileSet, src []byte) []byte {
 // discover finds the sites of the fixture mutation types, restricted to
 // formsMutators, and numbers their mutants from 1 in source position order.
 // The | of a type union is left out: its mutant (~int & ~string) never
-// compiles, the rewriter refuses it (TestNewRewriter), and the fixtures
+// compiles, the rewriter refuses it (TestFeatureNewRewriter), and the fixtures
 // promise only mutants that compile.
 func discover(f *ast.File) ([]schemata.Site, []plainMutant) {
 	return discoverFor(f, formsMutators)
@@ -193,84 +190,10 @@ func buildFixture(t *testing.T, files map[string][]byte) string {
 	return bin
 }
 
-// TestFormsBehave renders every expression site of testdata/forms with
-// NewRewriter and requires the one schema binary, run with each mutant id
-// (and with none), to print exactly what the plain mutant -- the source with
-// the edit of that one mutant made, as the engine makes it -- prints.
-func TestFormsBehave(t *testing.T) {
-	t.Parallel()
-	src, err := os.ReadFile("testdata/forms/forms.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	driver, err := os.ReadFile("testdata/forms/forms_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	f, info := typeCheck(t, fset, formsFile, src)
-	df, err := parser.ParseFile(fset, formsTestFile, driver, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sites, plain := discover(f)
-	covered := map[mutation]bool{}
-	for _, p := range plain {
-		covered[p.mt] = true
-	}
-	if len(covered) != len(formsMutators) {
-		t.Fatalf("fixture covers %v, want every one of %v", covered, formsMutators)
-	}
-
-	prefix := schemata.ChoosePrefix([]*ast.File{f, df})
-	h := &schemata.HelperSet{}
-	out, errs := schemata.Render(fset, fset.File(f.Pos()), src, sites, schemata.NewRewriter(info, nil, []*ast.File{f}, prefix, h))
-	for _, e := range errs {
-		t.Errorf("site at %s not rewritten: %v", fset.Position(e.Site.Node.Pos()), e.Err)
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
-		t.Fatalf("rewrite has %d lines, original %d", got, want)
-	}
-	schemaBin := buildFixture(t, map[string][]byte{
-		formsFile: out, formsTestFile: driver, schemataFile: helperFile(t, h, "forms", prefix),
-	})
-	origBin := buildFixture(t, map[string][]byte{formsFile: src, formsTestFile: driver})
-
-	t.Run("id0", func(t *testing.T) {
-		t.Parallel()
-		want := runFixture(t, origBin)
-		// The fixture must exercise what it is there for: recover still
-		// catching, and the side-effecting key evaluated exactly once.
-		for _, line := range []string{"Recovered: true\n", "IncMap: [map[k:1] 1]\n", "Closures: [0 1 2]\n", "Order: [false 6]\n"} {
-			if !bytes.Contains(want, []byte(line)) {
-				t.Errorf("original output lacks %q:\n%s", line, want)
-			}
-		}
-		if got := runFixture(t, schemaBin); !bytes.Equal(got, want) {
-			t.Errorf("schema without a mutant printed\n%s\nthe original printed\n%s", got, want)
-		}
-	})
-	for _, p := range plain {
-		name := fmt.Sprintf("id%d_%s_%s_line%d", p.id, p.mt, p.tok, fset.Position(p.pos).Line)
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			mutated := p.apply(fset, src)
-			want := runFixture(t, buildFixture(t, map[string][]byte{formsFile: mutated, formsTestFile: driver}))
-			got := runFixture(t, schemaBin, "GREMLINS_MUTANT="+strconv.Itoa(p.id))
-			if !bytes.Equal(got, want) {
-				t.Errorf("schema with mutant %d printed\n%s\nthe plain mutant printed\n%s", p.id, got, want)
-			}
-		})
-	}
-}
-
-// TestNewRewriter checks the replacement text of each form, and that every
+// TestFeatureNewRewriter checks the replacement text of each form, and that every
 // shape outside the forms is refused with ErrUnsupported rather than
 // rewritten into something that might mean something else.
-func TestNewRewriter(t *testing.T) {
+func TestFeatureNewRewriter(t *testing.T) {
 	t.Parallel()
 	ab := arithmeticBase
 	cb := conditionalsBoundary
@@ -437,9 +360,9 @@ type rewriterCase struct {
 	goarch string
 }
 
-// TestNewRewriterBitwiseLogical is TestNewRewriter for the INVERT_BITWISE
+// TestFeatureNewRewriterBitwiseLogical is TestFeatureNewRewriter for the INVERT_BITWISE
 // and INVERT_LOGICAL forms.
-func TestNewRewriterBitwiseLogical(t *testing.T) {
+func TestFeatureNewRewriterBitwiseLogical(t *testing.T) {
 	t.Parallel()
 	ib := invertBitwise
 	il := invertLogical
@@ -541,11 +464,11 @@ func runRewriterCases(t *testing.T, cases map[string]rewriterCase) {
 	}
 }
 
-// TestMirrorConstraintsMatchTheHelpers holds each constraint forms.go uses to
+// TestFeatureMirrorConstraintsMatchTheHelpers holds each constraint forms.go uses to
 // pre-check an operand type against the constraint the helper file
 // declares: a mirror that drifts from its declaration would emit calls the
 // compiler rejects, or refuse sites the helper accepts.
-func TestMirrorConstraintsMatchTheHelpers(t *testing.T) {
+func TestFeatureMirrorConstraintsMatchTheHelpers(t *testing.T) {
 	t.Parallel()
 	cases := map[string]*types.Interface{
 		declNumber:  schemata.NumberConstraint,

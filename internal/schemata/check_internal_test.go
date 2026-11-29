@@ -23,14 +23,14 @@ import (
 	"testing"
 )
 
-// TestLayoutSpansWithRepeatedText holds layoutSpans to what it can know: a
+// TestFeatureLayoutSpansWithRepeatedText holds layoutSpans to what it can know: a
 // child of a rewritten site is found by its text, searched forward from the
 // end of the previous child. Siblings with equal text are told apart by the
 // cursor; a child whose text the rewrite repeats (as an op= switch repeats
 // its operands in every arm) is found at the first copy, so an error in a
 // later copy is attributed to the parent. That costs the parent a drop
 // (restoreChildren gives the child its retry), never a broken build.
-func TestLayoutSpansWithRepeatedText(t *testing.T) {
+func TestFeatureLayoutSpansWithRepeatedText(t *testing.T) {
 	t.Parallel()
 	const file = "p.go"
 	child := func(text string) *siteNode { return &siteNode{site: Site{Node: &ast.Ident{}}, rendered: text} }
@@ -93,10 +93,10 @@ func TestLayoutSpansWithRepeatedText(t *testing.T) {
 	}
 }
 
-// TestUniquePackages checks that BuildAll's list of packages to build holds
+// TestFeatureUniquePackages checks that BuildAll's list of packages to build holds
 // each path once, in first-seen order: a repeat would start two
 // `go test -c` writing the one binary.
-func TestUniquePackages(t *testing.T) {
+func TestFeatureUniquePackages(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct{ in, want []string }{
 		"none":        {in: nil, want: nil},
@@ -114,11 +114,11 @@ func TestUniquePackages(t *testing.T) {
 	}
 }
 
-// TestRemoveSite checks that a SiteError removes what it names: the whole
+// TestFeatureRemoveSite checks that a SiteError removes what it names: the whole
 // site when it holds all of the site's mutants (or none), only its own
 // mutants from a site keeping others, and, of a site listed twice, the entry
 // holding its mutants.
-func TestRemoveSite(t *testing.T) {
+func TestFeatureRemoveSite(t *testing.T) {
 	t.Parallel()
 	n, other := &ast.BasicLit{}, &ast.BasicLit{}
 	muts := func(ids ...int) []Mutant {
@@ -184,9 +184,9 @@ func TestRemoveSite(t *testing.T) {
 	}
 }
 
-// TestUnusedImport holds the unused-import match to exactly the type
+// TestFeatureUnusedImport holds the unused-import match to exactly the type
 // checker's error at an import spec's position in a rendered file.
-func TestUnusedImport(t *testing.T) {
+func TestFeatureUnusedImport(t *testing.T) {
 	t.Parallel()
 	const src = "package p\n\nimport (\n\t\"math\"\n\tm \"math\"\n\t_ \"os\"\n\t\"C\"\n)\n"
 	const file = "/p.go"
@@ -218,11 +218,11 @@ func TestUnusedImport(t *testing.T) {
 	}
 }
 
-// TestBlankImports checks the in-place edit: the named import's name is
+// TestFeatureBlankImports checks the in-place edit: the named import's name is
 // replaced, the unnamed import gets "_ " before its path, other imports and
 // the line count are untouched, and each span after an edit moves by its
 // change in length.
-func TestBlankImports(t *testing.T) {
+func TestFeatureBlankImports(t *testing.T) {
 	t.Parallel()
 	src := []byte("package p\n\nimport (\n\t\"fmt\"\n\t\"math\"\n\tstr \"strings\"\n)\n\nvar x = 1\n")
 	site := strings.Index(string(src), "1\n")
@@ -243,9 +243,9 @@ func TestBlankImports(t *testing.T) {
 	}
 }
 
-// TestLearn checks that learn reports progress only for an import not yet
+// TestFeatureLearn checks that learn reports progress only for an import not yet
 // blanked: one reported unused again although blanked ends the repair.
-func TestLearn(t *testing.T) {
+func TestFeatureLearn(t *testing.T) {
 	t.Parallel()
 	blank := map[string]map[string]bool{}
 	if !learn(blank, map[string]map[string]bool{absPkgFile: {mathImport: true}}) {
@@ -256,5 +256,33 @@ func TestLearn(t *testing.T) {
 	}
 	if !learn(blank, map[string]map[string]bool{absPkgFile: {mathImport: true, osImport: true}}) {
 		t.Error("a new import beside a blanked one is not progress")
+	}
+}
+
+// TestFeatureErrorPos converts the file:line:col positions of the go command's
+// errors to offsets in the overlay content, and refuses what it cannot.
+func TestFeatureErrorPos(t *testing.T) {
+	t.Parallel()
+	overlay := map[string][]byte{absPkgFile: []byte("package p\n\nvar x = y\n")}
+	cases := map[string]struct {
+		pos      string
+		wantFile string
+		wantOff  int
+	}{
+		"line_and_column": {pos: absPkgFile + ":3:9", wantFile: absPkgFile, wantOff: 19},
+		"line_only":       {pos: absPkgFile + ":3", wantFile: absPkgFile, wantOff: 11},
+		"not_in_overlay":  {pos: "/q.go:1:1", wantOff: -1},
+		"past_the_end":    {pos: absPkgFile + ":9:1", wantOff: -1},
+		"no_number":       {pos: absPkgFile + ":x:1", wantOff: -1},
+		"no_position":     {pos: "-", wantOff: -1},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file, off := errorPos(tc.pos, overlay)
+			if file != tc.wantFile || off != tc.wantOff {
+				t.Errorf("errorPos(%q) = %q, %d; want %q, %d", tc.pos, file, off, tc.wantFile, tc.wantOff)
+			}
+		})
 	}
 }

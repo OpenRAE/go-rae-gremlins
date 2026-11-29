@@ -63,6 +63,11 @@ const minGoVersion = "go1.21"
 // rewriterFactory makes the Rewriter for one rendering round of a package.
 type rewriterFactory func(info *types.Info, sizes types.Sizes, files []*ast.File, prefix string, h *HelperSet) Rewriter
 
+// typeCheckFunc type-checks the package in dir, its tests included, with
+// overlay laid over its files: typeCheck's signature, and the seam the tests
+// replace the go command through.
+type typeCheckFunc func(ctx context.Context, dir string, overlay map[string][]byte, tags string) ([]typeError, error)
+
 // HelperFileName is the name of the helper file generated into a package
 // whose identifier prefix is prefix.
 func HelperFileName(prefix string) string {
@@ -89,7 +94,7 @@ func HelperFileName(prefix string) string {
 // placed, files is empty. The type-checks load packages under ctx; once it
 // ends, every site still placed is dropped.
 func RewritePackage(ctx context.Context, pkg *packages.Package, sites []Site, tags string) (map[string][]byte, []Site, []SiteError) {
-	return rewritePackage(ctx, pkg, sites, tags, NewRewriter)
+	return rewritePackage(ctx, pkg, sites, tags, NewRewriter, typeCheck)
 }
 
 // sourceFile is one file of the package that holds a site.
@@ -116,7 +121,9 @@ type mutantKey struct {
 	id   int
 }
 
-func rewritePackage(ctx context.Context, pkg *packages.Package, sites []Site, tags string, newRW rewriterFactory) (map[string][]byte, []Site, []SiteError) {
+func rewritePackage(ctx context.Context, pkg *packages.Package, sites []Site, tags string, newRW rewriterFactory,
+	check typeCheckFunc,
+) (map[string][]byte, []Site, []SiteError) {
 	if len(sites) == 0 {
 		return nil, nil, nil
 	}
@@ -133,7 +140,7 @@ func rewritePackage(ctx context.Context, pkg *packages.Package, sites []Site, ta
 	prefix := ChoosePrefix(slices.Concat(pkg.Syntax, others))
 	helperPath := filepath.Join(pkg.Dir, HelperFileName(prefix))
 	if _, err := os.Stat(helperPath); err == nil {
-		return nil, nil, dropAll(nil, sites, fmt.Errorf("schemata: %s already exists", helperPath))
+		return nil, nil, dropAll(nil, sites, fmt.Errorf("%w: %s already exists", ErrUnsupported, helperPath))
 	}
 
 	sites = GroupConstantSites(pkg.TypesInfo, pkg.Syntax, sites)
@@ -181,7 +188,7 @@ func rewritePackage(ctx context.Context, pkg *packages.Package, sites []Site, ta
 		}
 		overlay[helperPath] = helper
 
-		typeErrs, err := typeCheck(ctx, pkg.Dir, overlay, tags)
+		typeErrs, err := check(ctx, pkg.Dir, overlay, tags)
 		if err != nil {
 			return nil, nil, dropAll(dropped, liveSites(files), fmt.Errorf("%w: %w", ErrUnattributable, err))
 		}

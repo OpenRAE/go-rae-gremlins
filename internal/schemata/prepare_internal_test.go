@@ -20,10 +20,10 @@ import (
 	"testing"
 )
 
-// TestNetFailedNetsTheCandidatesOfAFailedPackage nets each still-placed
+// TestFeatureNetFailedNetsTheCandidatesOfAFailedPackage nets each still-placed
 // candidate of a package whose build, null run, or rewritten files failed,
 // and keeps the candidates of the other packages and a reason given first.
-func TestNetFailedNetsTheCandidatesOfAFailedPackage(t *testing.T) {
+func TestFeatureNetFailedNetsTheCandidatesOfAFailedPackage(t *testing.T) {
 	t.Parallel()
 	const writeErr = "schemata: write p/p.go: permission denied"
 	testCases := map[string]struct {

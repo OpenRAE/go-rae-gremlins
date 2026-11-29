@@ -66,8 +66,10 @@ type MutantExecutorDealer struct {
 	// schemaTimeouts is the timeout plan of the test runs of the schema
 	// build. Its samples are runs of a prebuilt binary, without the build
 	// time of a go test run.
-	schemaTimeouts  *timeoutPlan
-	overlays        *overlayCache
+	schemaTimeouts *timeoutPlan
+	overlays       *overlayCache
+	// prepare makes the schema build: schemata.Prepare, or nil for it.
+	prepare         schemataPrepareFunc
 	mod             gomodule.GoModule
 	buildTags       string
 	buildCache      string

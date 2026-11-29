@@ -29,4 +29,5 @@ const (
 	renderedSpans = "abW(cd)efghij"
 	otherFileSrc  = "package p\nvar y = 3 + 4\n"
 	absPkgFile    = "/p.go"
+	fixtureFile   = "p.go"
 )

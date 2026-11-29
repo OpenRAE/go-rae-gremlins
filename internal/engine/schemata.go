@@ -60,6 +60,11 @@ const (
 	nullRunOutputLimit = 64 << 10
 )
 
+// schemataPrepareFunc makes the schema build of the candidates:
+// schemata.Prepare's signature, and the seam the tests replace it through.
+type schemataPrepareFunc func(ctx context.Context, cfg schemata.BuildConfig, candidates []schemata.Candidate,
+	nullRun schemata.NullRunFunc) (schemata.Plan, error)
+
 // schemataSkipReason returns why the run does not use schemata, or "" when it
 // does: schemata is off, the run is a dry run, which runs no mutant, or the
 // run is in integration mode, where each mutant runs the tests of the whole
@@ -143,9 +148,9 @@ func feed(muts []mutator.Mutator) <-chan mutator.Mutator {
 // logged, and then no mutant is placed. The error is the context's, when it
 // ends first.
 func (mu *Engine) prepareSchemata(ctx context.Context, d *MutantExecutorDealer, all []mutator.Mutator) (map[mutator.Mutator]placedMutant, *schemata.Build, error) {
-	root, err := filepath.Abs(mu.module.Root)
+	root, err := schemata.RealDir(mu.module.Root)
 	if err != nil {
-		log.Errorf("Schemata: no absolute module root, so all mutants run with go test: %v\n", err)
+		log.Errorf("Schemata: no real module root, so all mutants run with go test: %v\n", err)
 
 		return nil, nil, nil
 	}
@@ -180,7 +185,11 @@ func (mu *Engine) prepareSchemata(ctx context.Context, d *MutantExecutorDealer, 
 
 		return nil, nil, nil
 	}
-	plan, err := schemata.Prepare(ctx, cfg, cands, d.schemataNullRun(ctx))
+	prepare := d.prepare
+	if prepare == nil {
+		prepare = schemata.Prepare
+	}
+	plan, err := prepare(ctx, cfg, cands, d.schemataNullRun(ctx))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -320,7 +329,9 @@ func (m MutantExecutorDealer) runBinary(ctx context.Context, pkg, bin, dir strin
 
 	cmd := m.execContext(ctx, bin, m.testBinaryArgs(timeout)...)
 	cmd.Dir = dir
-	cmd.Env = env
+	// With an Env, exec.Cmd does not set PWD. A test that runs the go
+	// command passes its directory on to it.
+	cmd.Env = append(slices.Clone(env), "PWD="+dir)
 	if out != nil {
 		cmd.Stdout = out
 		cmd.Stderr = out
@@ -356,7 +367,7 @@ func (m MutantExecutorDealer) schemataNullRun(ctx context.Context) schemata.Null
 	return func(b *schemata.Build, pkg, bin string) error {
 		root, err := m.wdDealer.Get(schemataNullID)
 		if err == nil {
-			root, err = filepath.Abs(root)
+			root, err = schemata.RealDir(root)
 		}
 		if err != nil {
 			return fmt.Errorf("copy the module for the null runs: %w", err)
@@ -459,7 +470,7 @@ func (s *schemaExecutor) run(ctx context.Context, rootDir string) (mutator.Statu
 	if !ok {
 		return 0, fmt.Errorf("no schema test binary of %s", pkg)
 	}
-	root, err := filepath.Abs(rootDir)
+	root, err := schemata.RealDir(rootDir)
 	if err != nil {
 		return 0, err
 	}

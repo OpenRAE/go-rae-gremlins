@@ -19,7 +19,8 @@ make build                    # Creates dist/bin/gremlins
 # Run all tests with race detector
 make test                     # go test -race ./...
 
-# Run specific package tests
+# Run specific package tests (add -tags integration for the tests that
+# build Go programs; make test includes them)
 go test -race ./internal/engine/...
 
 # Run single test

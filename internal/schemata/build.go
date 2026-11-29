@@ -123,11 +123,11 @@ func buildAll(ctx context.Context, cfg BuildConfig, rewritten map[string]map[str
 	}
 	// Absolute: the overlay's keys and values must not depend on the
 	// directory the go command runs in.
-	workDir, err := filepath.Abs(cfg.WorkDir)
+	workDir, err := RealDir(cfg.WorkDir)
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: work dir: %w", err))
 	}
-	dir, err := filepath.Abs(cfg.CopyDir)
+	dir, err := RealDir(cfg.CopyDir)
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: module copy: %w", err))
 	}
@@ -243,6 +243,19 @@ func buildAll(ctx context.Context, cfg BuildConfig, rewritten map[string]map[str
 	}
 
 	return b, errs
+}
+
+// RealDir returns the absolute path of the directory p with no symbolic link
+// in it. The go command finds its working directory by its real path when
+// PWD does not name it, for example /private/var for /var on macOS, and an
+// overlay must name the files by the path that the go command sees.
+func RealDir(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.EvalSymlinks(abs)
 }
 
 // buildFailure is why a package's test binary did not build.
@@ -434,8 +447,10 @@ func (g goBuilder) build(ctx context.Context, dir, goTmp, overlay, bin, tags, pk
 	}
 	cmd := command(ctx, "go", args...)
 	cmd.Dir = dir
-	// exec.Cmd uses the last value of a duplicate variable.
-	cmd.Env = append(os.Environ(), "GOTMPDIR="+goTmp)
+	// exec.Cmd uses the last value of a duplicate variable. With an Env,
+	// exec.Cmd does not set PWD: the go command would then find its
+	// directory by its real path, which the overlay must name.
+	cmd.Env = append(os.Environ(), "PWD="+dir, "GOTMPDIR="+goTmp)
 	if g.cache != "" {
 		cmd.Env = append(cmd.Env, "GOCACHE="+g.cache)
 	}

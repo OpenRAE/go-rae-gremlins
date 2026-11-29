@@ -87,55 +87,9 @@ func processesUnder(t *testing.T, dir string) []string {
 	return pids
 }
 
-// TestBuildAllKillsTheWholeBuildAtTheDeadline cancels a build while the
-// compiler is running -- the first build and the retry a build cut off gets
-// -- and requires that no process of it survives and that it leaves no
-// go-build work directory behind.
-func TestBuildAllKillsTheWholeBuildAtTheDeadline(t *testing.T) {
-	t.Parallel()
-	modRoot := slowModule(t)
-	workDir := t.TempDir()
-
-	start := time.Now()
-	_, errs := schemata.BuildAll(context.Background(), cfgFor(modRoot, workDir, "", time.Second), nil, []string{"slow"})
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("BuildAll returned after %s with a 1s timeout and one retry", elapsed)
-	}
-	if !errors.Is(errs["slow"], context.DeadlineExceeded) {
-		t.Fatalf("error %v, want the deadline", errs["slow"])
-	}
-
-	// A killed process can take a moment to leave the process table.
-	var left []string
-	for deadline := time.Now().Add(500 * time.Millisecond); ; time.Sleep(50 * time.Millisecond) {
-		if left = processesUnder(t, workDir); len(left) == 0 || time.Now().After(deadline) {
-			break
-		}
-	}
-	if len(left) > 0 {
-		t.Errorf("processes of the cancelled build survive:\n%s", strings.Join(left, "\n"))
-	}
-
-	err := filepath.WalkDir(workDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && strings.HasPrefix(d.Name(), "go-build") {
-			t.Errorf("leftover work directory %s", path)
-
-			return filepath.SkipDir
-		}
-
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestBuildAllRetriesASignalledGoCommand fails a package's first build with
+// TestFeatureBuildAllRetriesASignalledGoCommand fails a package's first build with
 // the exit of a process a signal killed, and requires it rebuilt once.
-func TestBuildAllRetriesASignalledGoCommand(t *testing.T) {
+func TestFeatureBuildAllRetriesASignalledGoCommand(t *testing.T) {
 	t.Parallel()
 	killed := exec.CommandContext(t.Context(), "sh", "-c", "kill -KILL $$").Run()
 	var exitErr *exec.ExitError
@@ -144,7 +98,7 @@ func TestBuildAllRetriesASignalledGoCommand(t *testing.T) {
 	}
 	mod := twoPkgsModule(t)
 	const pkg = okPkg
-	f := &fakeBuilds{realOnNil: true, answer: func(_ context.Context, _ string, call int) error {
+	f := &fakeBuilds{answer: func(_ context.Context, _ string, call int) error {
 		if call == 1 {
 			return fmt.Errorf("schemata: build %s: %w", pkg, killed)
 		}

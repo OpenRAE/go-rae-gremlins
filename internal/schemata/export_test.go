@@ -17,15 +17,20 @@
 package schemata
 
 import (
+	"context"
 	"errors"
 	"go/token"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // RewriterFactory exposes rewriterFactory, for tests that force a rewrite.
 type RewriterFactory = rewriterFactory
 
-// RewritePackageWith exposes rewritePackage with an injected rewriter.
-var RewritePackageWith = rewritePackage
+// RewritePackageWith is RewritePackage with an injected rewriter.
+func RewritePackageWith(ctx context.Context, pkg *packages.Package, sites []Site, tags string, newRW RewriterFactory) (map[string][]byte, []Site, []SiteError) {
+	return rewritePackage(ctx, pkg, sites, tags, newRW, typeCheck)
+}
 
 // BinaryNames exposes binaryNames.
 var BinaryNames = binaryNames
@@ -64,8 +69,10 @@ func BuildTest(cache string) BuildFunc { return goBuilder{cache: cache}.build }
 // BuildAllWith exposes buildAll, BuildAll with an injected build.
 var BuildAllWith = buildAll
 
-// PrepareWith exposes prepare, Prepare with an injected build.
-var PrepareWith = prepare
+// PrepareWith is Prepare with an injected build.
+func PrepareWith(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullRun NullRunFunc, build BuildFunc) (Plan, error) {
+	return prepare(ctx, cfg, candidates, nullRun, prepareDeps{load: loadPackages, rewrite: RewritePackage, build: build})
+}
 
 // OutOfMemoryMarkers exposes outOfMemoryMarkers.
 var OutOfMemoryMarkers = outOfMemoryMarkers

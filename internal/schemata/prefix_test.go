@@ -24,7 +24,7 @@ import (
 	"testing"
 )
 
-func TestChoosePrefix(t *testing.T) {
+func TestFeatureChoosePrefix(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
 		srcs []string

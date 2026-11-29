@@ -95,18 +95,38 @@ const nullFailed = "null-mutant run failed: "
 // nothing outside cfg.WorkDir. The error is the context's, when it ends
 // first.
 func Prepare(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullRun NullRunFunc) (Plan, error) {
-	return prepare(ctx, cfg, candidates, nullRun, goBuilder{cache: cfg.BuildCache}.build)
+	return prepare(ctx, cfg, candidates, nullRun, prepareDeps{
+		load:    loadPackages,
+		rewrite: RewritePackage,
+		build:   goBuilder{cache: cfg.BuildCache}.build,
+	})
 }
 
-// prepare is Prepare with each package's test binary built by build.
-func prepare(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullRun NullRunFunc, build buildFunc) (Plan, error) {
+// loadFunc loads the packages that the patterns name, under modRoot:
+// loadPackages's signature.
+type loadFunc func(ctx context.Context, modRoot, tags string, patterns []string) ([]*packages.Package, error)
+
+// rewriteFunc rewrites the sites of one loaded package: RewritePackage's
+// signature.
+type rewriteFunc func(ctx context.Context, pkg *packages.Package, sites []Site, tags string) (map[string][]byte, []Site, []SiteError)
+
+// prepareDeps are the steps of Prepare that run the go command: the seams
+// the tests replace them through.
+type prepareDeps struct {
+	load    loadFunc
+	rewrite rewriteFunc
+	build   buildFunc
+}
+
+// prepare is Prepare with its go command steps done by deps.
+func prepare(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullRun NullRunFunc, deps prepareDeps) (Plan, error) {
 	if err := ctx.Err(); err != nil {
 		return Plan{}, err
 	}
 	if len(candidates) == 0 {
 		return Plan{}, nil
 	}
-	p := &preparer{root: cfg.ModRoot, cands: candidates, reasons: make([]string, len(candidates))}
+	p := &preparer{root: cfg.ModRoot, cands: candidates, reasons: make([]string, len(candidates)), deps: deps}
 	rewritten, placedPkgs := p.rewrite(ctx, cfg.Tags)
 	// The loads end early when ctx does, netting what they did not finish.
 	if err := ctx.Err(); err != nil {
@@ -115,7 +135,7 @@ func prepare(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullR
 	var plan Plan
 	if len(placedPkgs) > 0 {
 		start := time.Now()
-		b, errs := buildAll(ctx, cfg, rewritten, placedPkgs, build)
+		b, errs := buildAll(ctx, cfg, rewritten, placedPkgs, deps.build)
 		log.Infof("Schemata: built %d test binaries in %s\n", len(b.Binaries), time.Since(start).Round(time.Millisecond))
 		if err := ctx.Err(); err != nil {
 			return Plan{}, err
@@ -145,6 +165,7 @@ func prepare(ctx context.Context, cfg BuildConfig, candidates []Candidate, nullR
 // preparer holds the netting state of one Prepare: reasons[i] is the reason
 // candidate i (id i+1) is netted, "" while it is placed.
 type preparer struct {
+	deps    prepareDeps
 	root    string
 	cands   []Candidate
 	reasons []string
@@ -177,7 +198,7 @@ func (p *preparer) rewrite(ctx context.Context, tags string) (map[string]map[str
 		}
 		patterns = append(patterns, pattern)
 	}
-	pkgs, err := loadPackages(ctx, p.root, tags, patterns)
+	pkgs, err := p.deps.load(ctx, p.root, tags, patterns)
 	if err != nil {
 		for i := range p.cands {
 			p.net(i, err.Error())
@@ -219,7 +240,7 @@ func (p *preparer) rewrite(ctx context.Context, tags string) (map[string]map[str
 	var placedPkgs []string
 	for _, lp := range order {
 		sites := p.sites(lp, groups[lp])
-		files, placed, dropped := RewritePackage(ctx, lp, sites, tags)
+		files, placed, dropped := p.deps.rewrite(ctx, lp, sites, tags)
 		for _, d := range dropped {
 			for _, mu := range d.Site.Muts {
 				p.net(mu.ID-1, d.Err.Error())
