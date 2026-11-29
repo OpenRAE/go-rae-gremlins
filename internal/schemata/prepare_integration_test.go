@@ -36,7 +36,11 @@ func TestFeaturePrepare(t *testing.T) {
 	t.Parallel()
 	mod := prepareModule(t)
 	c := streamCandidates(t, mod)
-	workDir := t.TempDir()
+	// The build gives real paths, so compare them with the real workDir.
+	workDir, err := schemata.RealDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	a, b, cp, d := prepareMod+"/a", prepareMod+"/b", prepareMod+"/c", prepareMod+"/d"
 	runs := &nullRuns{mod: mod, fail: func(pkg string, call int) error {
 		switch pkg {
