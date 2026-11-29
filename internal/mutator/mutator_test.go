@@ -19,9 +19,7 @@ package mutator_test
 import (
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
-	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
 func TestStatusString(t *testing.T) {
@@ -64,10 +62,28 @@ func TestStatusString(t *testing.T) {
 	for _, tc := range testCases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.mutationStatus.String() != tc.expected {
-				t.Error(cmp.Diff(tc.mutationStatus.String(), tc.expected))
+			if got := tc.mutationStatus.String(); got != tc.expected {
+				t.Errorf("Status.String() = %q, want %q", got, tc.expected)
 			}
 		})
+	}
+}
+
+func TestFeatureStatusStringMemoryError(t *testing.T) {
+	if got, want := mutator.MemoryError.String(), "MEMORY ERROR"; got != want {
+		t.Errorf("MemoryError.String() = %q, want %q", got, want)
+	}
+}
+
+func TestFeatureStatusStringEquivalent(t *testing.T) {
+	if got, want := mutator.Equivalent.String(), "EQUIVALENT"; got != want {
+		t.Errorf("Equivalent.String() = %q, want %q", got, want)
+	}
+}
+
+func TestFeatureStatusStringSkipped(t *testing.T) {
+	if got, want := mutator.Skipped.String(), "SKIPPED"; got != want {
+		t.Errorf("Skipped.String() = %q, want %q", got, want)
 	}
 }
 
@@ -136,9 +152,52 @@ func TestTypeString(t *testing.T) {
 	for _, tc := range testCases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.mutantType.String() != tc.expected {
-				t.Error(cmp.Diff(tc.mutantType.String(), tc.expected))
+			if got := tc.mutantType.String(); got != tc.expected {
+				t.Errorf("Type.String() = %q, want %q", got, tc.expected)
 			}
 		})
+	}
+}
+
+// TestFeatureTypeIsDescartes checks the Descartes group of ADR 0012: the three
+// extreme types and no other type of mutator.Types.
+func TestFeatureTypeIsDescartes(t *testing.T) {
+	t.Parallel()
+
+	want := map[mutator.Type]bool{
+		mutator.ExtremeVoid:     true,
+		mutator.ExtremeZero:     true,
+		mutator.ExtremeConstant: true,
+	}
+	for _, mt := range mutator.Types {
+		if got := mt.IsDescartes(); got != want[mt] {
+			t.Errorf("%s.IsDescartes() = %t, want %t", mt, got, want[mt])
+		}
+	}
+	for mt := range want {
+		found := false
+		for _, listed := range mutator.Types {
+			found = found || listed == mt
+		}
+		if !found {
+			t.Errorf("mutator.Types does not contain the Descartes type %s", mt)
+		}
+	}
+}
+
+// TestFeatureExtremeTypeStrings checks the names of the extreme types. The
+// names are the report, directive, and configuration contract of ADR 0012.
+func TestFeatureExtremeTypeStrings(t *testing.T) {
+	t.Parallel()
+
+	want := map[mutator.Type]string{
+		mutator.ExtremeVoid:     "EXTREME_VOID",
+		mutator.ExtremeZero:     "EXTREME_ZERO",
+		mutator.ExtremeConstant: "EXTREME_CONSTANT",
+	}
+	for mt, name := range want {
+		if got := mt.String(); got != name {
+			t.Errorf("Type(%d).String() = %q, want %q", int(mt), got, name)
+		}
 	}
 }

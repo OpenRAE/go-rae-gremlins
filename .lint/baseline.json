@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "linter": "errcheck",
+      "file": "internal/configuration/configuration.go",
+      "fingerprint": "4bfd8f560911e664080a9c41efafc15465eb08544c24f4a07663f71dcbaacd75",
+      "count": 1
+    },
+    {
+      "linter": "errcheck",
+      "file": "internal/coverage/coverage.go",
+      "fingerprint": "b5da5d3dadce2da6e85534e721621da6dc5920c07f9ea75763332a4bbc7d33e0",
+      "count": 1
+    },
+    {
+      "linter": "errcheck",
+      "file": "internal/log/log.go",
+      "fingerprint": "3300c24483c060dc3890ed3fdae373ebaed522f4bfcefc2bf4d22fc8fa02b50a",
+      "count": 1
+    },
+    {
+      "linter": "errcheck",
+      "file": "internal/log/log.go",
+      "fingerprint": "77d59c32e25ff805df56fdf6f94050b23ca9d775fb2e5f4a17f23d0ea9fab167",
+      "count": 1
+    },
+    {
+      "linter": "errcheck",
+      "file": "internal/log/log.go",
+      "fingerprint": "8c0c5b8f7b6581c0327f63a474d5e81fc7df7be4e5b9b0a15a6f20a3344a7dc2",
+      "count": 1
+    },
+    {
+      "linter": "errcheck",
+      "file": "internal/log/log.go",
+      "fingerprint": "f3594aefa2b3ee575381f4328962e2570e08c2958de535e68169f583b484139b",
+      "count": 1
+    },
+    {
+      "linter": "errcheck",
+      "file": "tools/architecture/input.go",
+      "fingerprint": "97e3b6144fb8694a1d644217e2b83f80a923fd0784c9a48fcd6d679e69772c21",
+      "count": 1
+    },
+    {
+      "linter": "noctx",
+      "file": "tools/architecture/git.go",
+      "fingerprint": "0ff040d58d52fdafc7a18fdbf5ee6da2918ed486fd40511afe75b1f66e42d0bf",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "internal/engine/engine_test.go",
+      "fingerprint": "3cbcfc73b3b11c1ceea92bf8de084fd1603ddcf1c430ce16b10566204270aca2",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "internal/engine/workerpool/workerpool.go",
+      "fingerprint": "1a2d971773b7c16a8cc1926f3c71f477f3eaa20c6f89fbc3f6aae215af660291",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "internal/log/log.go",
+      "fingerprint": "bfce2d74ef1dd870624b6c85f7a1e12976e0bfd189ffdd289e993bd43a6cd5b2",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "internal/report/report_test.go",
+      "fingerprint": "13f8bd567308324c5cbf210d04de36c272f99a5f4e3b95dff42aefa201057df0",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/baseline.go",
+      "fingerprint": "1e413682e25331d570803f466f7fc190e116d941e02fb9ec8b66f4a96ca7e38f",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/baseline.go",
+      "fingerprint": "971272f37a7a79b1904d1f3881d1ec62f07618991d418119a0b82ab4d36883ba",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/design.go",
+      "fingerprint": "1da188ae9dcb9c9888b8711352733c787bdf76db6e47e3f59baa331d8680025d",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/design.go",
+      "fingerprint": "9a693397d6190f29d5b30e946e657a99fe2cccbf0f22d67cc8ebed275b0f018c",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/git.go",
+      "fingerprint": "0fcd7fbb9d2f78b4a2ae1046ddfca13b36db50b751afe4940cdd74eb9e689501",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/git.go",
+      "fingerprint": "370ae27b8eb2b60ae7db1f8f3bb9f5253f54ea1face0a73f9fb3fb9461572bc9",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/input.go",
+      "fingerprint": "b3441b99b5b2f899d86dbbda9426a9754502bfeee5122179629b2fe4ed52a223",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/input.go",
+      "fingerprint": "d6175483dd47cf50f4ba161e0d975584263aaff5b42d7e97ac22c8c197334a15",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/model.go",
+      "fingerprint": "2f288a1394a91acbb456247073dc7bb4de108ce8c53bbda919fc0da3f5da7572",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/model.go",
+      "fingerprint": "4281ddb0872d925d6c66ee6a66378b09a5a83038491764a545907f694c1b3873",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/model.go",
+      "fingerprint": "4e2ed4a1ca26e5f40fe7a6a8bb66e00d90029baca54c748713f62e27c1104131",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/proposals.go",
+      "fingerprint": "1f0d4a8c772c1ebccf03ca4a3b8e5b69e058b52abaa0e487fe4883d9a6fb1208",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/scan.go",
+      "fingerprint": "1c020fdcd360b30bfd1dc95b1b2930967cd231be7b964b2f8a024d5ce95010b1",
+      "count": 1
+    },
+    {
+      "linter": "revive",
+      "file": "tools/architecture/scan.go",
+      "fingerprint": "447003f2a4a2e614f0513896c1935ca1e6db7e8de276cbcf682fc3f75e92a211",
+      "count": 1
+    }
+  ]
+}

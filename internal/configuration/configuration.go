@@ -18,36 +18,43 @@
 package configuration
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/mitchellh/go-homedir"
 	"github.com/spf13/viper"
 
-	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
 // This is the list of the keys available in config files and as flags.
 const (
-	GremlinsSilentKey            = "silent"
-	UnleashDryRunKey             = "unleash.dry-run"
-	UnleashOutputStatusesKey     = "unleash.output-statuses"
-	UnleashOutputKey             = "unleash.output"
-	UnleashTagsKey               = "unleash.tags"
-	UnleashCoverPkgKey           = "unleash.coverpkg"
-	UnleashWorkersKey            = "unleash.workers"
-	UnleashTestCPUKey            = "unleash.test-cpu"
-	UnleashTimeoutCoefficientKey = "unleash.timeout-coefficient"
-	UnleashIntegrationMode       = "unleash.integration"
-	UnleashExcludeFiles          = "unleash.exclude-files"
-	UnleashDiffRef               = "unleash.diff"
-	UnleashThresholdEfficacyKey  = "unleash.threshold.efficacy"
-	UnleashThresholdMCoverageKey = "unleash.threshold.mutant-coverage"
-	UnleashOutputDiffStatusesKey = "unleash.output-diff-statuses"
+	GremlinsSilentKey             = "silent"
+	UnleashDryRunKey              = "unleash.dry-run"
+	UnleashDescartesKey           = "unleash.descartes"
+	UnleashOutputStatusesKey      = "unleash.output-statuses"
+	UnleashOutputKey              = "unleash.output"
+	UnleashTagsKey                = "unleash.tags"
+	UnleashCoverPkgKey            = "unleash.coverpkg"
+	UnleashWorkersKey             = "unleash.workers"
+	UnleashTestCPUKey             = "unleash.test-cpu"
+	UnleashTimeoutCoefficientKey  = "unleash.timeout-coefficient"
+	UnleashTimeoutSafetyMarginKey = "unleash.timeout-safety-margin"
+	UnleashMemoryBudgetKey        = "unleash.memory-budget"
+	UnleashIntegrationMode        = "unleash.integration"
+	UnleashExcludeFiles           = "unleash.exclude-files"
+	UnleashDiffRef                = "unleash.diff"
+	UnleashThresholdEfficacyKey   = "unleash.threshold.efficacy"
+	UnleashThresholdMCoverageKey  = "unleash.threshold.mutant-coverage"
+	UnleashOutputDiffStatusesKey  = "unleash.output-diff-statuses"
 )
 
 const (
@@ -77,11 +84,11 @@ func Init(cPaths []string) error {
 
 	if isSpecificFile(cPaths) {
 		viper.SetConfigFile(cPaths[0])
-		err := viper.ReadInConfig()
-		if err != nil {
-			return err
-		}
-	} else if arePathsNotSet(cPaths) {
+
+		return viper.ReadInConfig()
+	}
+
+	if arePathsNotSet(cPaths) {
 		cPaths = defaultConfigPaths()
 	}
 
@@ -89,7 +96,11 @@ func Init(cPaths []string) error {
 		viper.AddConfigPath(p)
 	}
 
-	_ = viper.ReadInConfig() // ignoring error if file not present
+	// The discovered configuration file is optional. Ignore only its absence.
+	var notFound viper.ConfigFileNotFoundError
+	if err := viper.ReadInConfig(); err != nil && !errors.As(err, &notFound) {
+		return fmt.Errorf("reading configuration: %w", err)
+	}
 
 	return nil
 }
@@ -109,6 +120,18 @@ func MutantTypeEnabledKey(mt mutator.Type) string {
 	return fmt.Sprintf("mutants.%s.enabled", m)
 }
 
+// IsMutantTypeEnabled reports whether a run tests the mutants of type mt.
+// When the unleash.descartes key is true, the run tests the Descartes types
+// and no other type, and the per-type keys do not apply. Otherwise, the
+// per-type key of mt applies.
+func IsMutantTypeEnabled(mt mutator.Type) bool {
+	if Get[bool](UnleashDescartesKey) {
+		return mt.IsDescartes()
+	}
+
+	return Get[bool](MutantTypeEnabledKey(mt))
+}
+
 func isSpecificFile(cPaths []string) bool {
 	return len(cPaths) == 1 && filepath.Ext(cPaths[0]) != ""
 }
@@ -117,38 +140,40 @@ func arePathsNotSet(cPaths []string) bool {
 	return len(cPaths) == 0 || len(cPaths) == 1 && cPaths[0] == ""
 }
 
+// defaultConfigPaths returns the directories that Init searches for the
+// configuration file, in order of precedence. Viper reads only the first file
+// that it finds, so a project file has precedence over a global or user file.
 func defaultConfigPaths() []string {
-	result := make([]string, 0, 4)
-
-	// First global config
-	if runtime.GOOS != windowsOs {
-		result = append(result, "/etc/gremlins")
-	}
-
-	// Then $XDG_CONFIG_HOME
-	xchLocation, _ := homedir.Expand("~/.config")
-	if x := os.Getenv(xdgConfigHomeKey); x != "" {
-		xchLocation = x
-	}
-	xchLocation = filepath.Join(xchLocation, "gremlins", "gremlins")
-	result = append(result, xchLocation)
-
-	// Then $HOME
-	homeLocation, err := homedir.Expand("~/.gremlins")
-	if err != nil {
-		return result
-	}
-	result = append(result, homeLocation)
-
-	// Then the Go module root
+	result := []string{"."}
 	if root := findModuleRoot(); root != "" {
 		result = append(result, root)
 	}
-
-	// Finally the current directory
-	result = append(result, ".")
+	if runtime.GOOS != windowsOs {
+		result = append(result, "/etc/gremlins")
+	}
+	if xch := xdgConfigHome(); xch != "" {
+		result = append(result, filepath.Join(xch, "gremlins"))
+	}
+	if home, err := homedir.Dir(); err == nil {
+		result = append(result, home)
+	}
 
 	return result
+}
+
+// xdgConfigHome returns the base directory of user configuration files. The
+// XDG Base Directory Specification ignores a relative XDG_CONFIG_HOME and
+// gives ~/.config as the default.
+func xdgConfigHome() string {
+	if x := os.Getenv(xdgConfigHomeKey); filepath.IsAbs(x) {
+		return x
+	}
+	x, err := homedir.Expand("~/.config")
+	if err != nil {
+		return ""
+	}
+
+	return x
 }
 
 func findModuleRoot() string {
@@ -180,13 +205,255 @@ func Set[T any](k string, v T) {
 }
 
 // Get offers synchronised access to Viper.
+//
+// Get reads bool, int, float64, string, and []string values with the Viper
+// conversion method for T, so a value from a flag, an environment variable, or
+// the configuration file has the same type. Get returns the zero value of T
+// when the value does not convert. Validate reports these values as errors.
 func Get[T any](k string) T {
-	var r T
 	mutex.RLock()
 	defer mutex.RUnlock()
-	r, _ = viper.Get(k).(T)
+
+	var r T
+	var v any
+	switch any(r).(type) {
+	case bool:
+		v = viper.GetBool(k)
+	case int:
+		v = viper.GetInt(k)
+	case float64:
+		v = viper.GetFloat64(k)
+	case string:
+		v = viper.GetString(k)
+	case []string:
+		v = viper.GetStringSlice(k)
+	default:
+		v = viper.Get(k)
+	}
+	if t, ok := v.(T); ok {
+		return t
+	}
 
 	return r
+}
+
+// Validate checks the effective value of each typed configuration key.
+// It returns an error that names each key with a value that does not convert
+// to the type of the key, or with a numeric value that is out of range.
+func Validate() error {
+	mutex.RLock()
+	defer mutex.RUnlock()
+
+	checks := typedKeys()
+	bounds := boundedKeys()
+	keys := make([]string, 0, len(checks))
+	for k := range checks {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var errs []error
+	for _, k := range keys {
+		v := viper.Get(k)
+		if v == nil {
+			continue
+		}
+		err := checks[k](v)
+		if bound, ok := bounds[k]; ok && err == nil {
+			err = bound(k)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("invalid value for configuration key %q: %w", k, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// typedKeys returns the value check of each configuration key that has a
+// fixed value type.
+func typedKeys() map[string]func(any) error {
+	checks := map[string]func(any) error{
+		GremlinsSilentKey:             checkBool,
+		UnleashDryRunKey:              checkBool,
+		UnleashDescartesKey:           checkBool,
+		UnleashOutputStatusesKey:      checkString,
+		UnleashOutputKey:              checkString,
+		UnleashTagsKey:                checkString,
+		UnleashCoverPkgKey:            checkString,
+		UnleashWorkersKey:             checkInt,
+		UnleashTestCPUKey:             checkInt,
+		UnleashTimeoutCoefficientKey:  checkInt,
+		UnleashTimeoutSafetyMarginKey: checkInt,
+		UnleashMemoryBudgetKey:        checkSize,
+		UnleashIntegrationMode:        checkBool,
+		UnleashExcludeFiles:           checkStringSlice,
+		UnleashDiffRef:                checkString,
+		UnleashThresholdEfficacyKey:   checkFloat,
+		UnleashThresholdMCoverageKey:  checkFloat,
+		UnleashOutputDiffStatusesKey:  checkString,
+	}
+	for _, mt := range mutator.Types {
+		checks[MutantTypeEnabledKey(mt)] = checkBool
+	}
+
+	return checks
+}
+
+// boundedKeys returns the range check of each numeric configuration key.
+// Validate runs a range check only on a value that passes its type check.
+func boundedKeys() map[string]func(string) error {
+	return map[string]func(string) error{
+		UnleashWorkersKey:             checkNotNegative,
+		UnleashTestCPUKey:             checkNotNegative,
+		UnleashTimeoutCoefficientKey:  checkNotNegative,
+		UnleashTimeoutSafetyMarginKey: checkNotNegative,
+		UnleashThresholdEfficacyKey:   checkPercentage,
+		UnleashThresholdMCoverageKey:  checkPercentage,
+	}
+}
+
+// checkNotNegative accepts 0, which selects the default, and positive values.
+func checkNotNegative(k string) error {
+	if n := viper.GetInt(k); n < 0 {
+		return fmt.Errorf("%d is negative; use 0 for the default or a positive number", n)
+	}
+
+	return nil
+}
+
+// checkPercentage accepts values from 0 to 100. The value 0 disables the
+// threshold.
+func checkPercentage(k string) error {
+	f := viper.GetFloat64(k)
+	if f >= 0 && f <= 100 {
+		return nil
+	}
+
+	return fmt.Errorf("%v is not a percentage from 0 to 100", f)
+}
+
+func checkBool(v any) error {
+	switch t := v.(type) {
+	case bool:
+		return nil
+	case string:
+		if _, err := strconv.ParseBool(t); err != nil {
+			return fmt.Errorf("%q is not a boolean", t)
+		}
+
+		return nil
+	default:
+		return fmt.Errorf("%v (%T) is not a boolean", v, v)
+	}
+}
+
+func checkInt(v any) error {
+	switch t := v.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return nil
+	case float64:
+		if t != math.Trunc(t) {
+			return fmt.Errorf("%v is not an integer", t)
+		}
+
+		return nil
+	case string:
+		if _, err := strconv.ParseInt(t, 0, 0); err != nil {
+			return fmt.Errorf("%q is not an integer", t)
+		}
+
+		return nil
+	default:
+		return fmt.Errorf("%v (%T) is not an integer", v, v)
+	}
+}
+
+func checkFloat(v any) error {
+	switch t := v.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return nil
+	case string:
+		if _, err := strconv.ParseFloat(t, 64); err != nil {
+			return fmt.Errorf("%q is not a number", t)
+		}
+
+		return nil
+	default:
+		return fmt.Errorf("%v (%T) is not a number", v, v)
+	}
+}
+
+// checkSize accepts an empty value, which selects the default, and a size
+// that ParseSize accepts.
+func checkSize(v any) error {
+	if !isScalar(v) {
+		return fmt.Errorf("%v (%T) is not a size", v, v)
+	}
+	s := fmt.Sprint(v)
+	if s == "" {
+		return nil
+	}
+	_, err := ParseSize(s)
+
+	return err
+}
+
+// ParseSize parses a positive byte count with an optional binary unit
+// suffix: K (KiB), M (MiB), G (GiB), or T (TiB). For example, "2G" is 2 GiB.
+func ParseSize(s string) (uint64, error) {
+	units := map[byte]uint{'K': 10, 'M': 20, 'G': 30, 'T': 40}
+	digits, shift := s, uint(0)
+	if n := len(s); n > 0 {
+		if u, ok := units[s[n-1]]; ok {
+			digits, shift = s[:n-1], u
+		}
+	}
+	n, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil || n == 0 || n > math.MaxUint64>>shift {
+		return 0, fmt.Errorf("%q is not a positive size such as 512M or 2G", s)
+	}
+
+	return n << shift, nil
+}
+
+func checkString(v any) error {
+	if !isScalar(v) {
+		return fmt.Errorf("%v (%T) is not a string", v, v)
+	}
+
+	return nil
+}
+
+func checkStringSlice(v any) error {
+	switch t := v.(type) {
+	case string, []string:
+		return nil
+	case []any:
+		return checkItems(t)
+	default:
+		return fmt.Errorf("%v (%T) is not a list of strings", v, v)
+	}
+}
+
+func checkItems(items []any) error {
+	for i, e := range items {
+		if !isScalar(e) {
+			return fmt.Errorf("item #%d %v (%T) is not a string", i, e, e)
+		}
+	}
+
+	return nil
+}
+
+// isScalar reports whether Viper can read v as a string.
+func isScalar(v any) bool {
+	switch v.(type) {
+	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return true
+	default:
+		return false
+	}
 }
 
 // Reset is used mainly for testing purposes, in order to clean up the Viper

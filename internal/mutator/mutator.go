@@ -29,6 +29,11 @@ import "go/token"
 //     means the test suite is not effective in catching it.
 //   - Killed means that the TokenMutant has been tested and the tests failed, which
 //     means they are effective in covering this regression.
+//   - MemoryError means that the test run of the TokenMutant reached its memory
+//     limit, so the Go runtime stopped it.
+//   - Equivalent means that a reviewed annotation marks the TokenMutant as
+//     equivalent: it does not change the observable behavior, so a test
+//     cannot kill it. Gremlins does not run its tests.
 type Status int
 
 // Currently supported MutantStatus.
@@ -40,6 +45,8 @@ const (
 	Killed
 	NotViable
 	TimedOut
+	MemoryError
+	Equivalent
 )
 
 func (ms Status) String() string {
@@ -58,6 +65,10 @@ func (ms Status) String() string {
 		return "NOT VIABLE"
 	case TimedOut:
 		return "TIMED OUT"
+	case MemoryError:
+		return "MEMORY ERROR"
+	case Equivalent:
+		return "EQUIVALENT"
 	default:
 		panic("this should not happen")
 	}
@@ -84,6 +95,9 @@ const (
 	InvertLoopCtrl
 	InvertNegatives
 	RemoveSelfAssignments
+	ExtremeVoid
+	ExtremeZero
+	ExtremeConstant
 )
 
 // Types allows to iterate over Type.
@@ -99,6 +113,9 @@ var Types = []Type{
 	InvertLoopCtrl,
 	InvertNegatives,
 	RemoveSelfAssignments,
+	ExtremeVoid,
+	ExtremeZero,
+	ExtremeConstant,
 }
 
 func (mt Type) String() string {
@@ -125,9 +142,30 @@ func (mt Type) String() string {
 		return "INVERT_BWASSIGN"
 	case RemoveSelfAssignments:
 		return "REMOVE_SELF_ASSIGNMENTS"
+	case ExtremeVoid:
+		return "EXTREME_VOID"
+	case ExtremeZero:
+		return "EXTREME_ZERO"
+	case ExtremeConstant:
+		return "EXTREME_CONSTANT"
 
 	default:
 		panic("this should not happen")
+	}
+}
+
+// IsDescartes reports whether mt is a Descartes extreme mutation type. An
+// extreme mutation removes the behavior of a full function. The unleash
+// descartes setting runs only these types.
+func (mt Type) IsDescartes() bool {
+	switch mt {
+	case ExtremeVoid, ExtremeZero, ExtremeConstant:
+		return true
+	case ArithmeticBase, ConditionalsBoundary, ConditionalsNegation, IncrementDecrement, InvertAssignments,
+		InvertBitwise, InvertBitwiseAssignments, InvertLogical, InvertLoopCtrl, InvertNegatives, RemoveSelfAssignments:
+		return false
+	default:
+		return false
 	}
 }
 
@@ -175,4 +213,8 @@ type Mutator interface {
 
 	// MutatedSnippet returns the mutated code snippet around the mutation point.
 	MutatedSnippet() []byte
+
+	// EquivalentReason returns the review reason of the annotation that marks
+	// the Mutator as equivalent, or an empty string when no annotation marks it.
+	EquivalentReason() string
 }

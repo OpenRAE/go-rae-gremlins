@@ -27,11 +27,11 @@ import (
 	"github.com/fatih/color"
 	"github.com/hako/durafmt"
 
-	"github.com/go-gremlins/gremlins/internal/configuration"
-	"github.com/go-gremlins/gremlins/internal/execution"
-	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/mutator"
-	"github.com/go-gremlins/gremlins/internal/report/internal"
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/execution"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/report/internal"
 )
 
 var (
@@ -59,10 +59,12 @@ type reportStatus struct {
 	killed     int
 	lived      int
 	timedOut   int
+	memErrors  int
 	notCovered int
 	skipped    int
 	notViable  int
 	runnable   int
+	equivalent int
 
 	mutatorStatistics internal.MutatorType
 
@@ -81,10 +83,11 @@ func newReport(results Results) (*reportStatus, bool) {
 	rep.files = make(map[string][]internal.Mutation)
 	for _, m := range results.Mutants {
 		rep.files[m.Position().Filename] = append(rep.files[m.Position().Filename], internal.Mutation{
-			Line:   m.Position().Line,
-			Column: m.Position().Column,
-			Type:   m.Type().String(),
-			Status: m.Status().String(),
+			Line:             m.Position().Line,
+			Column:           m.Position().Column,
+			Type:             m.Type().String(),
+			Status:           m.Status().String(),
+			EquivalentReason: m.EquivalentReason(),
 		})
 
 		reportMutationStatus(m, rep)
@@ -116,10 +119,14 @@ func reportMutationStatus(m mutator.Mutator, rep *reportStatus) {
 		rep.skipped++
 	case mutator.TimedOut:
 		rep.timedOut++
+	case mutator.MemoryError:
+		rep.memErrors++
 	case mutator.NotViable:
 		rep.notViable++
 	case mutator.Runnable:
 		rep.runnable++
+	case mutator.Equivalent:
+		rep.equivalent++
 	}
 }
 
@@ -147,6 +154,12 @@ func reportMutatorType(m mutator.Mutator, rep *reportStatus) {
 		rep.mutatorStatistics.InvertNegatives++
 	case mutator.RemoveSelfAssignments:
 		rep.mutatorStatistics.RemoveSelfAssignments++
+	case mutator.ExtremeVoid:
+		rep.mutatorStatistics.ExtremeVoid++
+	case mutator.ExtremeZero:
+		rep.mutatorStatistics.ExtremeZero++
+	case mutator.ExtremeConstant:
+		rep.mutatorStatistics.ExtremeConstant++
 	}
 }
 
@@ -154,52 +167,64 @@ func (*reportStatus) isDryRun() bool {
 	return configuration.Get[bool](configuration.UnleashDryRunKey)
 }
 
-func (r *reportStatus) reportFindings() {
+func (r *reportStatus) reportFindings() error {
 	if r.isDryRun() {
 		r.dryRunReport()
 	} else {
 		r.fullRunReport()
 	}
-	r.fileReport()
+
+	return r.fileReport()
 }
 
-func (r *reportStatus) fileReport() {
-	if output := configuration.Get[string](configuration.UnleashOutputKey); output != "" {
-		files := make([]internal.OutputFile, 0, len(r.files))
-		for fName, mutations := range r.files {
-			of := internal.OutputFile{Filename: fName}
-			of.Mutations = append(of.Mutations, mutations...)
-			files = append(files, of)
-		}
-
-		result := internal.OutputResult{
-			GoModule:          r.module,
-			TestEfficacy:      r.tEfficacy,
-			MutationsCoverage: r.mCovered,
-			MutantsTotal:      r.lived + r.killed + r.notViable,
-			MutantsKilled:     r.killed,
-			MutantsLived:      r.lived,
-			MutantsNotViable:  r.notViable,
-			MutantsNotCovered: r.notCovered,
-			ElapsedTime:       r.elapsed.Duration().Seconds(),
-			MutatorStatistics: r.mutatorStatistics,
-			Files:             files,
-		}
-
-		jsonResult, _ := json.Marshal(result)
-		//nolint:gosec // output path is from configuration, not arbitrary user input
-		f, err := os.Create(output)
-		if err != nil {
-			log.Errorf("impossible to write file: %s\n", err)
-		}
-		defer func(f *os.File) {
-			_ = f.Close()
-		}(f)
-		if _, err := f.Write(jsonResult); err != nil {
-			log.Errorf("impossible to write file: %s\n", err)
-		}
-
+// fileReport writes the JSON report to the configured output path.
+// It returns nil when no output path is configured.
+func (r *reportStatus) fileReport() (err error) {
+	output := configuration.Get[string](configuration.UnleashOutputKey)
+	if output == "" {
+		return nil
 	}
+	files := make([]internal.OutputFile, 0, len(r.files))
+	for fName, mutations := range r.files {
+		of := internal.OutputFile{Filename: fName}
+		of.Mutations = append(of.Mutations, mutations...)
+		files = append(files, of)
+	}
+
+	result := internal.OutputResult{
+		GoModule:          r.module,
+		TestEfficacy:      r.tEfficacy,
+		MutationsCoverage: r.mCovered,
+		MutantsTotal:      r.lived + r.killed + r.notViable,
+		MutantsKilled:     r.killed,
+		MutantsLived:      r.lived,
+		MutantsNotViable:  r.notViable,
+		MutantsNotCovered: r.notCovered,
+		MutantsEquivalent: r.equivalent,
+		ElapsedTime:       r.elapsed.Duration().Seconds(),
+		MutatorStatistics: r.mutatorStatistics,
+		Files:             files,
+	}
+
+	jsonResult, err := json.Marshal(result)
+	if err != nil {
+		return fmt.Errorf("impossible to encode the report: %w", err)
+	}
+	//nolint:gosec // output path is from configuration, not arbitrary user input
+	f, err := os.Create(output)
+	if err != nil {
+		return fmt.Errorf("impossible to create the report file: %w", err)
+	}
+	defer func() {
+		if cErr := f.Close(); cErr != nil && err == nil {
+			err = fmt.Errorf("impossible to close the report file: %w", cErr)
+		}
+	}()
+	if _, err = f.Write(jsonResult); err != nil {
+		return fmt.Errorf("impossible to write the report file: %w", err)
+	}
+
+	return nil
 }
 
 func (r *reportStatus) dryRunReport() {
@@ -208,6 +233,7 @@ func (r *reportStatus) dryRunReport() {
 	log.Infoln("")
 	log.Infof("Dry run completed in %s\n", r.elapsed.String())
 	log.Infof("Runnable: %s, Not covered: %s\n", runnable, notCovered)
+	r.equivalentReport()
 	log.Infof("Mutator coverage: %.2f%%\n", r.mCovered)
 }
 
@@ -215,15 +241,25 @@ func (r *reportStatus) fullRunReport() {
 	killed := fgHiGreen(r.killed)
 	lived := fgRed(r.lived)
 	timedOut := fgGreen(r.timedOut)
+	memErrors := fgGreen(r.memErrors)
 	notViable := fgHiBlack(r.notViable)
 	skipped := fgHiBlack(r.skipped)
 	notCovered := fgHiYellow(r.notCovered)
 	log.Infoln("")
 	log.Infof("Mutation testing completed in %s\n", r.elapsed.String())
 	log.Infof("Killed: %s, Lived: %s, Not covered: %s\n", killed, lived, notCovered)
-	log.Infof("Timed out: %s, Not viable: %s, Skipped: %s\n", timedOut, notViable, skipped)
+	log.Infof("Timed out: %s, Memory errors: %s, Not viable: %s, Skipped: %s\n", timedOut, memErrors, notViable, skipped)
+	r.equivalentReport()
 	log.Infof("Test efficacy: %.2f%%\n", r.tEfficacy)
 	log.Infof("Mutator coverage: %.2f%%\n", r.mCovered)
+}
+
+// equivalentReport logs the count of the equivalent mutants, when there are
+// any.
+func (r *reportStatus) equivalentReport() {
+	if r.equivalent > 0 {
+		log.Infof("Equivalent: %s\n", fgHiBlack(r.equivalent))
+	}
 }
 
 func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
@@ -232,17 +268,11 @@ func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
 	}
 
 	et := configuration.Get[float64](configuration.UnleashThresholdEfficacyKey)
-	if et == 0 {
-		et = float64(configuration.Get[int](configuration.UnleashThresholdEfficacyKey))
-	}
-	if et > 0 && tEfficacy <= et {
+	if et > 0 && tEfficacy < et {
 		return execution.NewExitErr(execution.EfficacyThreshold)
 	}
 	ct := configuration.Get[float64](configuration.UnleashThresholdMCoverageKey)
-	if ct == 0 {
-		ct = float64(configuration.Get[int](configuration.UnleashThresholdMCoverageKey))
-	}
-	if ct > 0 && rCoverage <= ct {
+	if ct > 0 && rCoverage < ct {
 		return execution.NewExitErr(execution.MutantCoverageThreshold)
 	}
 
@@ -253,6 +283,14 @@ func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
 // This function uses the log package in gremlins to write to the
 // chosen io.Writer, so it is necessary to call log.Init before
 // the report generation.
+//
+// An empty Results skips the threshold assessment and always returns nil,
+// since there are no mutants to compute an efficacy or coverage percent from.
+// Results with only skipped and equivalent mutants also skip it. The efficacy
+// and coverage percents do not count equivalent mutants.
+//
+// Do returns an error when the configured JSON output file cannot be
+// created, written, or closed.
 func Do(results Results) error {
 	rep, ok := newReport(results)
 	if !ok {
@@ -260,7 +298,12 @@ func Do(results Results) error {
 
 		return nil
 	}
-	rep.reportFindings()
+	if err := rep.reportFindings(); err != nil {
+		return err
+	}
+	if rep.skipped+rep.equivalent == len(results.Mutants) {
+		return nil
+	}
 
 	return rep.assess(rep.tEfficacy, rep.mCovered)
 }
@@ -279,9 +322,9 @@ func Mutant(m mutator.Mutator) {
 		status = fgRed(m.Status())
 	case mutator.NotCovered:
 		status = fgHiYellow(m.Status())
-	case mutator.TimedOut:
+	case mutator.TimedOut, mutator.MemoryError:
 		status = fgGreen(m.Status())
-	case mutator.NotViable, mutator.Skipped:
+	case mutator.NotViable, mutator.Skipped, mutator.Equivalent:
 		status = fgHiBlack(m.Status())
 	}
 	log.Infof("%s%s %s at %s\n", padding(m.Status()), status, m.Type(), m.Position())

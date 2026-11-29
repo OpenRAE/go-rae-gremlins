@@ -26,21 +26,29 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gremlins/gremlins/internal/configuration"
-	"github.com/go-gremlins/gremlins/internal/engine/workdir"
-	"github.com/go-gremlins/gremlins/internal/engine/workerpool"
-	"github.com/go-gremlins/gremlins/internal/gomodule"
-	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
+	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workdir"
+	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workerpool"
+	"github.com/OpenRAE/go-rae-gremlins/internal/gomodule"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/process"
 )
-
-// DefaultTimeoutCoefficient is the default multiplier for the timeout length
-// of each test run.
-const DefaultTimeoutCoefficient = 5
 
 // ExecutorDealer is the initializer for new workerpool.Executor.
 type ExecutorDealer interface {
-	NewExecutor(mut mutator.Mutator, outCh chan<- mutator.Mutator, wg *sync.WaitGroup) workerpool.Executor
+	// NewExecutor returns the workerpool.Executor of mut. The executor sends
+	// one ExecutorResult to outCh and calls wg.Done when it completes.
+	NewExecutor(mut mutator.Mutator, outCh chan<- ExecutorResult, wg *sync.WaitGroup) workerpool.Executor
+}
+
+// ExecutorResult is the outcome of one workerpool.Executor. Each executor
+// sends exactly one result. Err is not nil when the executor could not
+// produce a valid status for Mutant.
+type ExecutorResult struct {
+	Mutant mutator.Mutator
+	Err    error
 }
 
 // MutantExecutorDealer is a ExecutorDealer for the initialisation of a mutantExecutor.
@@ -52,14 +60,16 @@ type ExecutorDealer interface {
 // rollback. These can be overridden with nop functions in tests. Not an
 // ideal setup. In the future we can think of a better way to handle this.
 type MutantExecutorDealer struct {
-	wdDealer          workdir.Dealer
-	execContext       execContext
-	mod               gomodule.GoModule
-	buildTags         string
-	testExecutionTime time.Duration
-	dryRun            bool
-	integrationMode   bool
-	testCPU           int
+	wdDealer        workdir.Dealer
+	execContext     execContext
+	timeouts        *timeoutPlan
+	mod             gomodule.GoModule
+	buildTags       string
+	buildCache      string
+	memory          memoryPlan
+	dryRun          bool
+	integrationMode bool
+	testCPU         int
 }
 
 // ExecutorDealerOption is the defining option for the initialisation of a ExecutorDealer.
@@ -74,65 +84,81 @@ func WithExecContext(c execContext) ExecutorDealerOption {
 	}
 }
 
-// NewExecutorDealer initialises a MutantExecutorDealer.
-func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.Duration, opts ...ExecutorDealerOption) *MutantExecutorDealer {
+// NewExecutorDealer initialises a MutantExecutorDealer. The elapsed time
+// and the peak memory of baseline, the coverage run, give the fallback
+// timeout and the memory limit of each mutant test run. Outside integration
+// mode, the timeout of a package adapts to its passing test runs. Each mutant
+// test run uses buildCache, an absolute path, as its Go build cache. It
+// returns an error when it cannot find the memory budget.
+func NewExecutorDealer(
+	mod gomodule.GoModule, wdd workdir.Dealer, buildCache string, baseline coverage.Result,
+	opts ...ExecutorDealerOption,
+) (*MutantExecutorDealer, error) {
 	buildTags := configuration.Get[string](configuration.UnleashTagsKey)
 	dryRun := configuration.Get[bool](configuration.UnleashDryRunKey)
 	integrationMode := configuration.Get[bool](configuration.UnleashIntegrationMode)
 	testCPU := configuration.Get[int](configuration.UnleashTestCPUKey)
-	tCoefficient := configuration.Get[int](configuration.UnleashTimeoutCoefficientKey)
+	timeouts := newTimeoutPlan(
+		baseline.Elapsed,
+		configuration.Get[int](configuration.UnleashTimeoutCoefficientKey),
+		configuration.Get[int](configuration.UnleashTimeoutSafetyMarginKey),
+		!integrationMode,
+	)
 
-	coefficient := DefaultTimeoutCoefficient
-	if tCoefficient != 0 {
-		coefficient = tCoefficient
+	// Integration mode runs the complete test suite for each mutant, so it
+	// halves the CPUs of each test run, as the worker pool halves the workers.
+	if integrationMode && testCPU > 1 {
+		testCPU /= 2
 	}
 
-	if testCPU != 0 && integrationMode {
-		testCPU /= testCPU
+	memory, err := newMemoryPlan(baseline.Peak, process.AvailableMemory)
+	if err != nil {
+		return nil, err
 	}
-
-	// Use a minimum of 1 second for timeout calculation to prevent
-	// unreasonably short timeouts when coverage runs very quickly
-	baseTime := elapsed
-	if baseTime < time.Second {
-		baseTime = time.Second
-	}
+	log.Infof("Memory limit of each test run: %d MiB, for %d test runs at a time\n", memory.limit>>20, cap(memory.slots))
+	log.Infof("%s\n", timeouts)
 
 	jd := MutantExecutorDealer{
-		mod:               mod,
-		wdDealer:          wdd,
-		buildTags:         buildTags,
-		dryRun:            dryRun,
-		integrationMode:   integrationMode,
-		testCPU:           testCPU,
-		testExecutionTime: baseTime * time.Duration(coefficient),
-		execContext:       exec.CommandContext,
+		mod:             mod,
+		wdDealer:        wdd,
+		buildTags:       buildTags,
+		buildCache:      buildCache,
+		dryRun:          dryRun,
+		integrationMode: integrationMode,
+		testCPU:         testCPU,
+		memory:          memory,
+		timeouts:        timeouts,
+		execContext:     exec.CommandContext,
 	}
 
 	for _, opt := range opts {
 		jd = opt(jd)
 	}
 
-	return &jd
+	return &jd, nil
 }
 
 // NewExecutor returns a new workerpool.Executor for the given mutator.Mutator.
-// It gets an output channel of mutator.Mutator and a sync.WaitGroup. The channel
-// will stream the results of the executor, and the wait group will be done when the
-// executor is complete.
-func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- mutator.Mutator, wg *sync.WaitGroup) workerpool.Executor {
+// It gets an output channel of ExecutorResult and a sync.WaitGroup. The
+// executor sends one result to the channel, and the wait group will be done
+// when the executor is complete.
+func (m MutantExecutorDealer) NewExecutor(
+	mut mutator.Mutator, outCh chan<- ExecutorResult, wg *sync.WaitGroup,
+) workerpool.Executor {
 	mj := mutantExecutor{
-		mutant:            mut,
-		outCh:             outCh,
-		wg:                wg,
-		wdDealer:          m.wdDealer,
-		module:            m.mod,
-		dryRun:            m.dryRun,
-		integrationMode:   m.integrationMode,
-		buildTags:         m.buildTags,
-		execContext:       m.execContext,
-		testCPU:           m.testCPU,
-		testExecutionTime: m.testExecutionTime,
+		mutant:          mut,
+		outCh:           outCh,
+		wg:              wg,
+		wdDealer:        m.wdDealer,
+		module:          m.mod,
+		dryRun:          m.dryRun,
+		integrationMode: m.integrationMode,
+		buildTags:       m.buildTags,
+		buildCache:      m.buildCache,
+		execContext:     m.execContext,
+		testCPU:         m.testCPU,
+		memory:          m.memory,
+		timeouts:        m.timeouts,
 	}
 
 	return &mj
@@ -141,17 +167,19 @@ func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- muta
 type execContext = func(ctx context.Context, name string, args ...string) *exec.Cmd
 
 type mutantExecutor struct {
-	mutant            mutator.Mutator
-	wdDealer          workdir.Dealer
-	outCh             chan<- mutator.Mutator
-	wg                *sync.WaitGroup
-	execContext       execContext
-	module            gomodule.GoModule
-	buildTags         string
-	testExecutionTime time.Duration
-	dryRun            bool
-	integrationMode   bool
-	testCPU           int
+	mutant          mutator.Mutator
+	wdDealer        workdir.Dealer
+	outCh           chan<- ExecutorResult
+	wg              *sync.WaitGroup
+	execContext     execContext
+	timeouts        *timeoutPlan
+	module          gomodule.GoModule
+	buildTags       string
+	buildCache      string
+	memory          memoryPlan
+	dryRun          bool
+	integrationMode bool
+	testCPU         int
 }
 
 // Start is the implementation of the workerpool.Executor definition and is the
@@ -164,69 +192,145 @@ type mutantExecutor struct {
 // The timeout of the test is managed outside the run of the test, using
 // a context with timeout. This is done because the Go test command doesn't
 // make it easy to distinguish failures from timeouts.
-func (m *mutantExecutor) Start(w *workerpool.Worker) {
+// Start sends one ExecutorResult for the mutant, unless ctx is done. A failure
+// to get the working directory, apply the mutation, run the tests, or restore
+// the source is sent as the result error. When ctx is done, the executor stops
+// its test run, rolls back the mutation, and does not report the mutant.
+func (m *mutantExecutor) Start(ctx context.Context, w *workerpool.Worker) {
 	defer m.wg.Done()
+	if ctx.Err() != nil {
+		return
+	}
 	workerName := fmt.Sprintf("%s-%d", w.Name, w.ID)
+	err := m.execute(ctx, workerName)
+	if ctx.Err() != nil {
+		return
+	}
+	m.outCh <- ExecutorResult{Mutant: m.mutant, Err: err}
+}
+
+// execute applies the mutation, runs the tests, and restores the source as
+// one operation. When the apply or the restoration fails, the source in the
+// worker directory is unknown, so execute discards that directory. The next
+// executor of the worker then gets a new copy of the module. When ctx is done,
+// execute does not set the mutant status.
+func (m *mutantExecutor) execute(ctx context.Context, workerName string) error {
 	rootDir, err := m.wdDealer.Get(workerName)
 	if err != nil {
-		log.Errorf("failed to get working directory for worker %s: %v", workerName, err)
-		panic(fmt.Sprintf("failed to get working directory for worker %s: %v", workerName, err))
+		return fmt.Errorf("get working directory for worker %s: %w", workerName, err)
 	}
 
 	workingDir := filepath.Join(rootDir, m.module.CallingDir)
 	m.mutant.SetWorkdir(workingDir)
 
-	if m.mutant.Status() == mutator.NotCovered || m.mutant.Status() == mutator.Skipped || m.dryRun {
-		m.outCh <- m.mutant
-
-		return
+	if m.mutant.Status() != mutator.Runnable || m.dryRun {
+		return nil
 	}
 
 	if err := m.mutant.Apply(); err != nil {
-		log.Errorf("failed to apply mutation at %s - %s\n\t%v", m.mutant.Position(), m.mutant.Status(), err)
-
-		return
+		return m.discard(workerName, fmt.Errorf("apply mutation at %s: %w", m.mutant.Position(), err))
 	}
 
-	m.mutant.SetStatus(m.runTests(rootDir, m.mutant.Pkg()))
+	status, runErr := m.runTests(ctx, rootDir, m.mutant.Pkg())
+	if runErr != nil {
+		runErr = fmt.Errorf("run tests of mutation at %s: %w", m.mutant.Position(), runErr)
+	}
 
 	if err := m.mutant.Rollback(); err != nil {
-		// What should we do now?
-		log.Errorf("failed to restore mutation at %s - %s\n\t%v", m.mutant.Position(), m.mutant.Status(), err)
+		restoreErr := fmt.Errorf("restore mutation at %s: %w", m.mutant.Position(), err)
+
+		return m.discard(workerName, errors.Join(runErr, restoreErr))
 	}
 
-	m.outCh <- m.mutant
+	if runErr != nil {
+		return runErr
+	}
+
+	if ctx.Err() == nil {
+		m.mutant.SetStatus(status)
+	}
+
+	return nil
 }
 
-func (m *mutantExecutor) runTests(rootDir, pkg string) mutator.Status {
-	ctx, cancel := context.WithTimeout(context.Background(), m.testExecutionTime)
+// discard removes the working directory of workerName and returns cause
+// joined with any discard error.
+func (m *mutantExecutor) discard(workerName string, cause error) error {
+	if err := m.wdDealer.Discard(workerName); err != nil {
+		return errors.Join(cause, fmt.Errorf("discard working directory of worker %s: %w", workerName, err))
+	}
+
+	return cause
+}
+
+// runTests waits for a free slot of the memory budget, runs the tests for
+// pkg, and classifies the mutant status from the result. The timeout of pkg
+// is selected and starts when the slot is free. The elapsed time of a LIVED
+// test run is a timeout sample of pkg. A test run that passes its memory
+// limit is MEMORY ERROR. A mutant whose package does not compile must be NOT
+// VIABLE, not KILLED: the test suite never ran, so it has no opinion on the
+// mutation. go test exits 1 for both a build failure and a genuine assertion
+// failure, so the exit code alone cannot distinguish them; the
+// classification reads the compiler's own "[build failed]"/"[setup failed]"
+// markers from the output instead.
+// An error not caused by the test run itself (for example a missing `go`
+// executable) is returned as an error rather than folded into a status, so
+// an infrastructure failure is never reported as a passing mutant.
+func (m *mutantExecutor) runTests(ctx context.Context, rootDir, pkg string) (mutator.Status, error) {
+	release, err := m.memory.reserve(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+
+	timeout := m.timeouts.timeout(pkg)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := m.execContext(ctx, "go", m.getTestArgs(pkg)...)
+	cmd := m.execContext(ctx, "go", m.getTestArgs(pkg, timeout)...)
 	cmd.Dir = m.mutant.Workdir()
 	if m.integrationMode {
 		cmd.Dir = rootDir
 	}
+	// exec.Cmd uses the last value of a duplicate variable, so GOTMPDIR and
+	// GOCACHE replace the values in the environment of Gremlins.
 	cmd.Env = append(cmd.Env, os.Environ()...)
-	cmd.Env = append(cmd.Env, fmt.Sprintf("GOTMPDIR=%s", m.wdDealer.WorkDir()))
+	cmd.Env = append(cmd.Env, fmt.Sprintf("GOTMPDIR=%s", m.wdDealer.WorkDir()), "GOCACHE="+m.buildCache)
 
-	// Set up process group for killing entire process tree
-	setupProcessGroup(cmd)
+	output := newMarkerWriter(buildFailureMarkers)
+	cmd.Stdout = output
+	cmd.Stderr = output
 
-	err := run(ctx, cmd)
+	start := time.Now()
+	usage, err := process.RunBounded(cmd, m.memory.limit)
+	elapsed := time.Since(start)
 
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return mutator.TimedOut
+	if usage.OverLimit {
+		return mutator.MemoryError, nil
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return mutator.TimedOut, nil
+	}
+
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return getTestFailedStatus(exitErr.ExitCode())
+		return getTestFailedStatus(output), nil
 	}
 
-	return mutator.Lived
+	if err != nil {
+		return 0, fmt.Errorf("failed to run tests for %s: %w", pkg, err)
+	}
+	m.timeouts.record(pkg, elapsed)
+
+	return mutator.Lived, nil
 }
 
-func (m *mutantExecutor) getTestArgs(pkg string) []string {
+// getTestArgs returns the go test arguments for pkg with timeout. Outside
+// integration mode, -count=1 makes go test run the tests and not report a
+// cached result, so the elapsed time is a true timeout sample. go test reports
+// a finding of its vet checks as a build failure. A mutant that vet flags is
+// valid Go, so -vet=off lets the tests and not vet give its status.
+func (m *mutantExecutor) getTestArgs(pkg string, timeout time.Duration) []string {
 	args := []string{"test"}
 	if m.buildTags != "" {
 		args = append(args, "-tags", m.buildTags)
@@ -234,8 +338,8 @@ func (m *mutantExecutor) getTestArgs(pkg string) []string {
 	// Here we add some seconds to the timeout to be sure it's gremlins that catches the test
 	// timeout and not the test itself. The timeout on the test prevents the test.* processes
 	// from hanging forever.
-	args = append(args, "-timeout", (2*time.Second + m.testExecutionTime).String())
-	args = append(args, "-failfast")
+	args = append(args, "-timeout", (testTimeoutGrace + timeout).String())
+	args = append(args, "-failfast", "-vet=off")
 
 	if m.testCPU != 0 {
 		args = append(args, "-cpu", fmt.Sprintf("%d", m.testCPU))
@@ -243,57 +347,31 @@ func (m *mutantExecutor) getTestArgs(pkg string) []string {
 
 	path := pkg
 	if m.integrationMode {
+		// One package at a time keeps the test run, which builds and runs
+		// every package, within the memory limit of one mutant.
+		args = append(args, "-p", "1")
 		path = "./..."
+	} else {
+		args = append(args, "-count=1")
 	}
 	args = append(args, path)
 
 	return args
 }
 
-func run(ctx context.Context, cmd *exec.Cmd) error {
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-
-	// Ensure cleanup happens regardless of how we exit
-	defer func() {
-		if cmd.Process != nil {
-			// Always kill the process group to catch any child processes
-			// This is safe even if the process already exited
-			_ = killProcessGroup(cmd)
-			// Release OS resources
-			_ = cmd.Process.Release()
-		}
-	}()
-
-	// Monitor context cancellation in parallel with process execution
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	select {
-	case <-ctx.Done():
-		// Context cancelled/timed out - kill the entire process group
-		// Do this BEFORE the parent process exits to catch children
-		_ = killProcessGroup(cmd)
-		// Wait for the process to actually exit
-		<-done
-
-		return ctx.Err()
-	case err := <-done:
-		// Process completed normally
-		return err
-	}
+// buildFailureMarkers are the markers cmd/go prints in place of a test's
+// PASS/FAIL line when the package under test, or one of its dependencies,
+// did not build or initialize.
+var buildFailureMarkers = [][]byte{
+	[]byte("[build failed]"),
+	[]byte("[setup failed]"),
 }
 
-func getTestFailedStatus(exitCode int) mutator.Status {
-	switch exitCode {
-	case 1:
-		return mutator.Killed
-	case 2:
+// getTestFailedStatus classifies a failed test run from its output.
+func getTestFailedStatus(output *markerWriter) mutator.Status {
+	if output.found() {
 		return mutator.NotViable
-	default:
-		return mutator.Lived
 	}
+
+	return mutator.Killed
 }

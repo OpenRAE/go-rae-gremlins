@@ -20,24 +20,25 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/go-gremlins/gremlins/cmd/internal/flags"
-	"github.com/go-gremlins/gremlins/internal/configuration"
-	"github.com/go-gremlins/gremlins/internal/coverage"
-	"github.com/go-gremlins/gremlins/internal/diff"
-	"github.com/go-gremlins/gremlins/internal/engine"
-	"github.com/go-gremlins/gremlins/internal/engine/workdir"
-	"github.com/go-gremlins/gremlins/internal/exclusion"
-	"github.com/go-gremlins/gremlins/internal/gomodule"
-	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/mutator"
-	"github.com/go-gremlins/gremlins/internal/report"
+	"github.com/OpenRAE/go-rae-gremlins/cmd/internal/flags"
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
+	"github.com/OpenRAE/go-rae-gremlins/internal/diff"
+	"github.com/OpenRAE/go-rae-gremlins/internal/engine"
+	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workdir"
+	"github.com/OpenRAE/go-rae-gremlins/internal/exclusion"
+	"github.com/OpenRAE/go-rae-gremlins/internal/gomodule"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/report"
+	"github.com/OpenRAE/go-rae-gremlins/internal/typeinfo"
 )
 
 type unleashCmd struct {
@@ -47,10 +48,15 @@ type unleashCmd struct {
 const (
 	commandName = "unleash"
 
+	// buildCacheDir is the name of the Go build cache directory of a run in
+	// its work directory.
+	buildCacheDir = "gocache"
+
 	paramDiff               = "diff"
 	paramBuildTags          = "tags"
 	paramCoverPackages      = "coverpkg"
 	paramDryRun             = "dry-run"
+	paramDescartes          = "descartes"
 	paramOutputStatuses     = "output-statuses"
 	paramOutputDiffStatuses = "output-diff-statuses"
 	paramOutput             = "output"
@@ -59,6 +65,8 @@ const (
 	paramTestCPU            = "test-cpu"
 	paramWorkers            = "workers"
 	paramTimeoutCoefficient = "timeout-coefficient"
+	paramTimeoutMargin      = "timeout-safety-margin"
+	paramMemoryBudget       = "memory-budget"
 
 	// Thresholds.
 	paramThresholdEfficacy  = "threshold-efficacy"
@@ -88,68 +96,123 @@ func longExplainer() string {
 		first gathering the coverage of the test suite and then analysing the source
 		code to look for supported mutants.
 
-		Unleash only tests covered mutants, since it doesn't make sense to test mutants 
+		Unleash only tests covered mutants, since it doesn't make sense to test mutants
 		that no test case is able to catch.
 
-		In 'dry-run' mode, unleash only performs the analysis of the source code, but it
-		doesn't actually perform the test.
+		In 'dry-run' mode, unleash gathers the coverage and analyses the source code,
+		but it does not run the tests of each mutant. The coverage run still runs the
+		tests.
 
-		Thresholds are configurable quality gates that make gremlins exit with an error 
+		Thresholds are configurable quality gates that make gremlins exit with an error
 		if those values are not met. Efficacy is the percent of KILLED mutants over
-		the total KILLED and LIVED mutants. Mutant coverage is the percent of total
-		KILLED + LIVED mutants, over the total mutants.
+		the total KILLED and LIVED mutants. Mutant coverage is the percent of KILLED
+		and LIVED mutants over the total KILLED, LIVED, and NOT COVERED mutants.
 	`)
 }
 
 func runUnleash(ctx context.Context) func(cmd *cobra.Command, args []string) error {
 	return func(_ *cobra.Command, args []string) error {
+		if err := configuration.Validate(); err != nil {
+			return err
+		}
 		log.Infoln("Starting...")
-		path, _ := os.Getwd()
-		if len(args) > 0 {
-			path = args[0]
+		path, err := modulePath(args)
+		if err != nil {
+			return err
 		}
 		mod, err := gomodule.Init(path)
 		if err != nil {
 			return fmt.Errorf("not in a Go module: %w", err)
 		}
 
-		workDir, err := os.MkdirTemp(os.TempDir(), "gremlins-")
+		workDir, err := newWorkDir()
 		if err != nil {
 			return fmt.Errorf("impossible to create the workdir: %w", err)
 		}
 		defer cleanUp(workDir)
-
-		wg := &sync.WaitGroup{}
-		wg.Add(1)
-		cancelled := false
-		var results report.Results
-		go runWithCancel(ctx, wg, func(c context.Context) {
-			results, err = run(c, mod, workDir)
-		}, func() {
-			cancelled = true
-		})
-		wg.Wait()
-		if err != nil {
+		if err := checkWorkDir(workDir, mod.Root); err != nil {
 			return err
 		}
-		if cancelled {
-			return nil
+
+		stopNotice := context.AfterFunc(ctx, func() {
+			log.Infof("\nShutting down gracefully...\n")
+		})
+		defer stopNotice()
+
+		results, err := run(ctx, mod, workDir)
+		if ctx.Err() != nil {
+			return fmt.Errorf("mutation testing cancelled: %w", context.Cause(ctx))
+		}
+		if err != nil {
+			return err
 		}
 
 		return report.Do(results)
 	}
 }
 
-func runWithCancel(ctx context.Context, wg *sync.WaitGroup, runner func(c context.Context), onCancel func()) {
-	c, cancel := context.WithCancel(ctx)
-	go func() {
-		<-ctx.Done()
-		log.Infof("\nShutting down gracefully...\n")
-		cancel()
-		onCancel()
-	}()
-	runner(c)
-	wg.Done()
+// modulePath returns the absolute path in args, or the current directory when
+// args is empty.
+func modulePath(args []string) (string, error) {
+	if len(args) > 0 {
+		path, err := filepath.Abs(args[0])
+		if err != nil {
+			return "", fmt.Errorf("impossible to resolve the module path: %w", err)
+		}
+
+		return path, nil
+	}
+	path, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("impossible to get the current directory: %w", err)
+	}
+
+	return path, nil
+}
+
+// newWorkDir makes the temporary work directory of a run and returns its
+// absolute path. The go commands of the run run in other directories, so a
+// relative path in the work directory would point to a different directory.
+func newWorkDir() (string, error) {
+	tmp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", err
+	}
+
+	return os.MkdirTemp(tmp, "gremlins-")
+}
+
+// checkWorkDir returns an error when workDir is inside the module root. The
+// copies of the module in workDir would then copy workDir into themselves.
+// Both paths are absolute. It resolves symbolic links, so an alias of a
+// directory in the module also fails.
+func checkWorkDir(workDir, root string) error {
+	realWorkDir, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return fmt.Errorf("impossible to resolve the workdir: %w", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("impossible to resolve the module root: %w", err)
+	}
+	if rel, err := filepath.Rel(realRoot, realWorkDir); err == nil && filepath.IsLocal(rel) {
+		return fmt.Errorf("the workdir %s is inside the module %s: use a temporary directory outside the module",
+			workDir, root)
+	}
+
+	return nil
+}
+
+// runBuildCache returns the Go build cache of a run with the work directory
+// workDir. A GOCACHE environment variable keeps its value. Without it, the
+// run uses a new cache in workDir, so the run does not add to the default
+// build cache, and the removal of workDir removes the cache.
+func runBuildCache(workDir string) string {
+	if cache := os.Getenv("GOCACHE"); cache != "" {
+		return cache
+	}
+
+	return filepath.Join(workDir, buildCacheDir)
 }
 
 func cleanUp(wd string) {
@@ -158,39 +221,62 @@ func cleanUp(wd string) {
 	}
 }
 
+// run runs the mutation testing of mod in workDir, an absolute path. All go
+// commands of the run use the build cache of runBuildCache. The caller
+// removes workDir.
 func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Results, error) {
-	fDiff, err := diff.New()
+	fDiff, err := diff.New(filepath.Join(mod.Root, mod.CallingDir))
 	if err != nil {
 		return report.Results{}, err
 	}
 
-	c := coverage.New(workDir, mod)
+	buildCache := runBuildCache(workDir)
+	c := coverage.New(workDir, buildCache, mod)
 
 	exclude, err := exclusion.New()
 	if err != nil {
 		return report.Results{}, err
 	}
 
-	cProfile, err := c.Run()
+	cProfile, err := c.Run(ctx)
 	if err != nil {
 		return report.Results{}, fmt.Errorf("failed to gather coverage: %w", err)
+	}
+
+	tags := configuration.Get[string](configuration.UnleashTagsKey)
+	facts, err := typeinfo.Load(ctx, mod.Root, scanPattern(mod), tags, buildCache)
+	if err != nil {
+		return report.Results{}, fmt.Errorf("failed to load the package types: %w", err)
 	}
 
 	wdDealer := workdir.NewCachedDealer(workDir, mod.Root)
 	defer wdDealer.Clean()
 
-	jDealer := engine.NewExecutorDealer(mod, wdDealer, cProfile.Elapsed)
+	jDealer, err := engine.NewExecutorDealer(mod, wdDealer, buildCache, cProfile)
+	if err != nil {
+		return report.Results{}, err
+	}
 
 	codeData := engine.CodeData{
 		Cov:       cProfile.Profile,
 		Diff:      fDiff,
 		Exclusion: exclude,
+		Facts:     facts,
 	}
 
 	mut := engine.New(mod, codeData, jDealer)
-	results := mut.Run(ctx)
 
-	return results, nil
+	return mut.Run(ctx)
+}
+
+// scanPattern returns the package pattern of the directory that the run
+// scans for mutants, relative to the module root.
+func scanPattern(mod gomodule.GoModule) string {
+	if mod.CallingDir == "." {
+		return "./..."
+	}
+
+	return "./" + filepath.ToSlash(mod.CallingDir) + "/..."
 }
 
 func setFlagsOnCmd(cmd *cobra.Command) error {
@@ -205,51 +291,106 @@ func setFlagsOnCmd(cmd *cobra.Command) error {
 		return pflag.NormalizedName(name)
 	})
 
-	fls := []*flags.Flag{
-		{Name: paramDryRun, CfgKey: configuration.UnleashDryRunKey, Shorthand: "d", DefaultV: false, Usage: "find mutations but do not executes tests"},
-		{Name: paramOutputStatuses, CfgKey: configuration.UnleashOutputStatusesKey, Shorthand: "S", DefaultV: "", Usage: "print only statuses from this flag, allowed values - 'lctkvsr'"},
-		{Name: paramOutputDiffStatuses, CfgKey: configuration.UnleashOutputDiffStatusesKey, DefaultV: "", Usage: "print diff for mutants with these statuses, allowed values - 'lk'"},
-		{Name: paramBuildTags, CfgKey: configuration.UnleashTagsKey, Shorthand: "t", DefaultV: "", Usage: "a comma-separated list of build tags"},
-		{Name: paramCoverPackages, CfgKey: configuration.UnleashCoverPkgKey, DefaultV: "", Usage: "a comma-separated list of package patterns"},
-		{Name: paramDiff, CfgKey: configuration.UnleashDiffRef, Shorthand: "D", DefaultV: "", Usage: "diff branch or commit"},
-		{Name: paramOutput, CfgKey: configuration.UnleashOutputKey, Shorthand: "o", DefaultV: "", Usage: "set the output file for machine readable results"},
-		{Name: paramIntegrationMode, CfgKey: configuration.UnleashIntegrationMode, Shorthand: "i", DefaultV: false, Usage: "makes Gremlins run the complete test suite for each mutation"},
-		{Name: paramExcludeFiles, CfgKey: configuration.UnleashExcludeFiles, Shorthand: "E", DefaultV: []string{}, Usage: "exclude files from Gremlins run by filepath regexp"},
-		{Name: paramThresholdEfficacy, CfgKey: configuration.UnleashThresholdEfficacyKey, DefaultV: float64(0), Usage: "threshold for code-efficacy percent"},
-		{Name: paramThresholdMCoverage, CfgKey: configuration.UnleashThresholdMCoverageKey, DefaultV: float64(0), Usage: "threshold for mutant-coverage percent"},
-		{Name: paramWorkers, CfgKey: configuration.UnleashWorkersKey, DefaultV: 0, Usage: "the number of workers to use in mutation testing"},
-		{Name: paramTestCPU, CfgKey: configuration.UnleashTestCPUKey, DefaultV: 0, Usage: "the number of CPUs to allow each test run to use"},
-		{Name: paramTimeoutCoefficient, CfgKey: configuration.UnleashTimeoutCoefficientKey, DefaultV: 0, Usage: "the coefficient by which the timeout is increased"},
-	}
-
-	for _, f := range fls {
-		err := flags.Set(cmd, f)
-		if err != nil {
-			return err
-		}
-	}
-
-	return setMutantTypeFlags(cmd)
-}
-
-func setMutantTypeFlags(cmd *cobra.Command) error {
-	for _, mt := range mutator.Types {
-		name := mt.String()
-		usage := fmt.Sprintf("enable %q mutants", name)
-		param := strings.ReplaceAll(name, "_", "-")
-		param = strings.ToLower(param)
-		confKey := configuration.MutantTypeEnabledKey(mt)
-
-		err := flags.Set(cmd, &flags.Flag{
-			Name:     param,
-			CfgKey:   confKey,
-			DefaultV: configuration.IsDefaultEnabled(mt),
-			Usage:    usage,
-		})
-		if err != nil {
+	for _, f := range unleashFlags() {
+		if err := flags.Set(cmd, f); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// unleashFlags returns the flags of the unleash command with their
+// configuration keys and defaults. The mutant type flags come last.
+func unleashFlags() []*flags.Flag {
+	fls := []*flags.Flag{
+		{
+			Name: paramDryRun, CfgKey: configuration.UnleashDryRunKey, Shorthand: "d", DefaultV: false,
+			Usage: "find mutants but do not run their tests (the coverage run still runs the tests)",
+		},
+		{
+			Name: paramDescartes, CfgKey: configuration.UnleashDescartesKey, DefaultV: false,
+			Usage: "run only the Descartes extreme mutation types, whatever the mutant type flags are",
+		},
+		{
+			Name: paramOutputStatuses, CfgKey: configuration.UnleashOutputStatusesKey, Shorthand: "S", DefaultV: "",
+			Usage: "print only statuses from this flag, allowed values - 'lctmkvsre'",
+		},
+		{
+			Name: paramOutputDiffStatuses, CfgKey: configuration.UnleashOutputDiffStatusesKey, DefaultV: "",
+			Usage: "print diff for mutants with these statuses, allowed values - 'lk'",
+		},
+		{
+			Name: paramBuildTags, CfgKey: configuration.UnleashTagsKey, Shorthand: "t", DefaultV: "",
+			Usage: "a comma-separated list of build tags",
+		},
+		{
+			Name: paramCoverPackages, CfgKey: configuration.UnleashCoverPkgKey, DefaultV: "",
+			Usage: "a comma-separated list of package patterns",
+		},
+		{
+			Name: paramDiff, CfgKey: configuration.UnleashDiffRef, Shorthand: "D", DefaultV: "",
+			Usage: "diff branch or commit",
+		},
+		{
+			Name: paramOutput, CfgKey: configuration.UnleashOutputKey, Shorthand: "o", DefaultV: "",
+			Usage: "set the output file for machine readable results",
+		},
+		{
+			Name: paramIntegrationMode, CfgKey: configuration.UnleashIntegrationMode, Shorthand: "i", DefaultV: false,
+			Usage: "makes Gremlins run the complete test suite for each mutation",
+		},
+		{
+			Name: paramExcludeFiles, CfgKey: configuration.UnleashExcludeFiles, Shorthand: "E", DefaultV: []string(nil),
+			Usage: "exclude files from Gremlins run by filepath regexp",
+		},
+		{
+			Name: paramThresholdEfficacy, CfgKey: configuration.UnleashThresholdEfficacyKey, DefaultV: float64(0),
+			Usage: "threshold for code-efficacy percent",
+		},
+		{
+			Name: paramThresholdMCoverage, CfgKey: configuration.UnleashThresholdMCoverageKey, DefaultV: float64(0),
+			Usage: "threshold for mutant-coverage percent",
+		},
+		{
+			Name: paramWorkers, CfgKey: configuration.UnleashWorkersKey, DefaultV: 0,
+			Usage: "the number of workers to use in mutation testing",
+		},
+		{
+			Name: paramTestCPU, CfgKey: configuration.UnleashTestCPUKey, DefaultV: 0,
+			Usage: "the number of CPUs to allow each test run to use",
+		},
+		{
+			Name: paramTimeoutCoefficient, CfgKey: configuration.UnleashTimeoutCoefficientKey, DefaultV: 0,
+			Usage: "the coefficient by which the timeout is increased",
+		},
+		{
+			Name: paramTimeoutMargin, CfgKey: configuration.UnleashTimeoutSafetyMarginKey, DefaultV: 0,
+			Usage: "the multiplier of the longest passing test run of a package that gives its timeout (default 2)",
+		},
+		{
+			Name: paramMemoryBudget, CfgKey: configuration.UnleashMemoryBudgetKey, DefaultV: "",
+			Usage: "the memory that all the mutant test runs can use together, such as 512M or 2G " +
+				"(default: the smaller of 1G and half of the available memory)",
+		},
+	}
+
+	return append(fls, mutantTypeFlags()...)
+}
+
+// mutantTypeFlags returns one enable flag for each mutant type.
+func mutantTypeFlags() []*flags.Flag {
+	fls := make([]*flags.Flag, 0, len(mutator.Types))
+	for _, mt := range mutator.Types {
+		name := mt.String()
+		param := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+		fls = append(fls, &flags.Flag{
+			Name:     param,
+			CfgKey:   configuration.MutantTypeEnabledKey(mt),
+			DefaultV: configuration.IsDefaultEnabled(mt),
+			Usage:    fmt.Sprintf("enable %q mutants", name),
+		})
+	}
+
+	return fls
 }
