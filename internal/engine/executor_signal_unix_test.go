@@ -28,18 +28,21 @@ import (
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
+// signalCase is a go command stand-in script and the result that the
+// executor must give for it.
+type signalCase struct {
+	name       string
+	script     string
+	wantErr    string
+	wantStatus mutator.Status
+}
+
 // TestRegressionExecutorSignaledTestRunIsNotKilled runs a go command
 // stand-in that gives the result of a test run. A signal that terminated the
 // go command, the test binary, or the linker must give a result error and no
-// status, never KILLED or NOT VIABLE (issue #253). A failed test and a build
-// failure keep their status.
+// status, never KILLED or NOT VIABLE (issue #253).
 func TestRegressionExecutorSignaledTestRunIsNotKilled(t *testing.T) {
-	testCases := []struct {
-		name       string
-		script     string
-		wantErr    string
-		wantStatus mutator.Status
-	}{
+	runSignalCases(t, []signalCase{
 		{
 			name:    "signal terminates the go command",
 			script:  "kill -KILL $$",
@@ -55,6 +58,14 @@ func TestRegressionExecutorSignaledTestRunIsNotKilled(t *testing.T) {
 			script:  `printf 'probe.test: /go/pkg/tool/link: signal: killed\nFAIL\tprobe [build failed]\nFAIL\n'; exit 1`,
 			wantErr: "go test output: signal: killed",
 		},
+	})
+}
+
+// TestFeatureExecutorFailedTestRunKeepsItsStatus runs the go command stand-in
+// with a failed test run that no signal terminated. A failed test stays
+// KILLED and a build failure stays NOT VIABLE with the signal check.
+func TestFeatureExecutorFailedTestRunKeepsItsStatus(t *testing.T) {
+	runSignalCases(t, []signalCase{
 		{
 			name:       "failed test",
 			script:     `printf -- '--- FAIL: TestF (0.00s)\nFAIL\nFAIL\tprobe\t0.003s\nFAIL\n'; exit 1`,
@@ -65,7 +76,13 @@ func TestRegressionExecutorSignaledTestRunIsNotKilled(t *testing.T) {
 			script:     `printf '# probe\n./p.go:3:1: syntax error\nFAIL\tprobe [build failed]\nFAIL\n'; exit 1`,
 			wantStatus: mutator.NotViable,
 		},
-	}
+	})
+}
+
+// runSignalCases runs one executor for each case with its go command
+// stand-in and checks the result.
+func runSignalCases(t *testing.T, testCases []signalCase) {
+	t.Helper()
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			viperSet(map[string]any{configuration.UnleashDryRunKey: false})
