@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -292,7 +293,9 @@ func (m *mutantExecutor) discard(workerName string, cause error) error {
 // markers from the output instead.
 // An error not caused by the test run itself (for example a missing `go`
 // executable) is returned as an error rather than folded into a status, so
-// an infrastructure failure is never reported as a passing mutant.
+// an infrastructure failure is never reported as a passing mutant. A test
+// run that a signal from outside Gremlins terminated is such an error: the
+// tests gave no result, so the run is not KILLED and not NOT VIABLE.
 func (m *mutantExecutor) runTests(ctx context.Context, rootDir string) (mutator.Status, error) {
 	release, err := m.memory.reserve(ctx)
 	if err != nil {
@@ -316,7 +319,9 @@ func (m *mutantExecutor) runTests(ctx context.Context, rootDir string) (mutator.
 	cmd.Env = append(cmd.Env, os.Environ()...)
 	cmd.Env = append(cmd.Env, fmt.Sprintf("GOTMPDIR=%s", m.wdDealer.WorkDir()), "GOCACHE="+m.buildCache)
 
-	output := newMarkerWriter(buildFailureMarkers)
+	markers := newMarkerWriter(buildFailureMarkers)
+	signals := &signalWriter{}
+	output := io.MultiWriter(markers, signals)
 	cmd.Stdout = output
 	cmd.Stderr = output
 
@@ -333,7 +338,12 @@ func (m *mutantExecutor) runTests(ctx context.Context, rootDir string) (mutator.
 
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return getTestFailedStatus(output), nil
+		status, err := getTestFailedStatus(exitErr, markers, signals)
+		if err != nil {
+			return 0, fmt.Errorf("failed to run tests for %s: %w", key, err)
+		}
+
+		return status, nil
 	}
 
 	if err != nil {
@@ -421,11 +431,24 @@ var buildFailureMarkers = [][]byte{
 	[]byte("[setup failed]"),
 }
 
-// getTestFailedStatus classifies a failed test run from its output.
-func getTestFailedStatus(output *markerWriter) mutator.Status {
-	if output.found() {
-		return mutator.NotViable
+// getTestFailedStatus classifies a failed test run from the exit status of
+// the go command and from its output. A signal that terminated the go
+// command, or that the output shows for the test binary, the compiler, or
+// the linker, gives errSignaled. The signal check comes before the build
+// failure markers, because go test gives a terminated compiler or linker as
+// a build failure.
+func getTestFailedStatus(
+	exitErr *exec.ExitError, markers *markerWriter, signals *signalWriter,
+) (mutator.Status, error) {
+	if !exitErr.Exited() {
+		return 0, fmt.Errorf("%w: go command: %w", errSignaled, exitErr)
+	}
+	if status := signals.signaled(); status != "" {
+		return 0, fmt.Errorf("%w: go test output: %s", errSignaled, status)
+	}
+	if markers.found() {
+		return mutator.NotViable, nil
 	}
 
-	return mutator.Killed
+	return mutator.Killed, nil
 }

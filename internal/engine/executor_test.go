@@ -266,7 +266,7 @@ func TestRegressionMutatorTestExecutionBuildFailureIsNotViable(t *testing.T) {
 
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod":   "module " + probeModule + "\n\ngo 1.25\n",
+		goModFile:  "module " + probeModule + "\n\ngo 1.25\n",
 		"probe.go": "package probe\n\nfunc Label(n int) string { return \"n\" - n }\n",
 		"probe_test.go": `package probe
 

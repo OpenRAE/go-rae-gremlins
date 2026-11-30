@@ -45,6 +45,9 @@ var (
 	errRollbackStub = errors.New("rollback stub error")
 )
 
+// goModFile is the name of the module file of a test module.
+const goModFile = "go.mod"
+
 func init() {
 	viperMutex.Lock()
 	viperReset()
