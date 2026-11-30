@@ -28,8 +28,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
 	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
@@ -105,6 +108,7 @@ func helperBinary(mode string) execContext {
 // schemataModule, with a fake schema build.
 type schemataRunFixture struct {
 	dealer *MutantExecutorDealer
+	tests  TestProfiles
 	log    *bytes.Buffer
 	root   string
 }
@@ -156,7 +160,7 @@ func newSchemataRunFixture(t *testing.T, mode string, prepare schemataPrepareFun
 func (f *schemataRunFixture) run(ctx context.Context, t *testing.T) (map[string]mutator.Mutator, error) {
 	t.Helper()
 	cov := coverage.Profile{moduleFile: {{StartLine: 3, StartCol: 1, EndLine: 5, EndCol: 50}}}
-	eng := New(f.dealer.mod, CodeData{Cov: cov}, f.dealer)
+	eng := New(f.dealer.mod, CodeData{Cov: cov, Tests: f.tests}, f.dealer)
 	res, err := eng.Run(ctx)
 	got := map[string]mutator.Mutator{}
 	for _, m := range res.Mutants {
@@ -362,4 +366,84 @@ func TestFeatureSchemataRunInProcessCases(t *testing.T) {
 			t.Errorf("Run() = %d mutants, %v; want none and the cancellation", len(got), err)
 		}
 	})
+}
+
+// mappedStub is a TestSelector whose mapped packages are the keys with true.
+type mappedStub map[string]bool
+
+func (m mappedStub) Mapped(pkg string) bool { return m[pkg] }
+
+// profilesStub is a test map with fixed profiles, in the order of ids.
+type profilesStub struct {
+	profiles map[coverage.TestID]coverage.Profile
+	ids      []coverage.TestID
+}
+
+func (p profilesStub) Tests() []coverage.TestID { return p.ids }
+
+func (p profilesStub) Profile(id coverage.TestID) coverage.Profile { return p.profiles[id] }
+
+// TestFeatureSchemataRunsTheCoveringTests checks that with test selection,
+// the test binary of a placed mutant runs only the covering tests of the
+// mutant (issue #249), and that the null run runs the whole suite.
+func TestFeatureSchemataRunsTheCoveringTests(t *testing.T) {
+	addTest := coverage.TestID{Pkg: modulePath, Name: "TestAdd"}
+	lessTest := coverage.TestID{Pkg: modulePath, Name: "TestLess"}
+	f := newSchemataRunFixture(t, "pass", func(_ context.Context, cfg schemata.BuildConfig, cands []schemata.Candidate,
+		nullRun schemata.NullRunFunc,
+	) (schemata.Plan, error) {
+		b := fakeBuild(t, cfg)
+		if err := nullRun(&b, modulePath, b.Binaries[modulePath]); err != nil {
+			return schemata.Plan{}, err
+		}
+		plan := schemata.Plan{Build: b}
+		for i := range cands {
+			plan.Placed = append(plan.Placed, schemata.Placed{Index: i, ID: 2 * (i + 1)})
+		}
+
+		return plan, nil
+	})
+	f.tests = profilesStub{
+		ids: []coverage.TestID{addTest, lessTest},
+		profiles: map[coverage.TestID]coverage.Profile{
+			addTest:  {moduleFile: {{StartLine: 3, StartCol: 1, EndLine: 3, EndCol: 50}}},
+			lessTest: {moduleFile: {{StartLine: 5, StartCol: 1, EndLine: 5, EndCol: 50}}},
+		},
+	}
+	f.dealer.selection = selection{tests: mappedStub{modulePath: true}}
+	var mu sync.Mutex
+	var runs [][]string
+	inner := f.dealer.execContext
+	f.dealer.execContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		mu.Lock()
+		runs = append(runs, slices.Clone(args))
+		mu.Unlock()
+
+		return inner(ctx, name, args...)
+	}
+
+	got, err := f.run(context.Background(), t)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var patterns []string
+	for _, args := range runs {
+		p := ""
+		for _, a := range args {
+			if v, ok := strings.CutPrefix(a, "-test.run="); ok {
+				p = v
+			}
+		}
+		patterns = append(patterns, p)
+	}
+	slices.Sort(patterns)
+	// The null run and the three placed mutants.
+	want := []string{"", "^(TestAdd)$", "^(TestLess)$", "^(TestLess)$"}
+	if diff := cmp.Diff(want, patterns); diff != "" {
+		t.Errorf("-test.run patterns of the binary runs mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{modulePath + ".TestAdd"}, got["ARITHMETIC_BASE@3"].TestsRun()); diff != "" {
+		t.Errorf("TestsRun() of ARITHMETIC_BASE@3 mismatch (-want +got):\n%s", diff)
+	}
 }

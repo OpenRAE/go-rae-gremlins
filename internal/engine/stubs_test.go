@@ -174,6 +174,8 @@ type mutantStub struct {
 	mutType        mutator.Type
 	applyCalled    bool
 	rollbackCalled bool
+	covering       []coverage.TestID
+	testsRun       []string
 
 	hasApplyError    bool
 	hasRollbackError bool
@@ -243,6 +245,18 @@ func (*mutantStub) MutatedSnippet() []byte {
 
 func (*mutantStub) EquivalentReason() string {
 	return ""
+}
+
+func (m *mutantStub) CoveringTests() []coverage.TestID {
+	return m.covering
+}
+
+func (m *mutantStub) TestsRun() []string {
+	return m.testsRun
+}
+
+func (m *mutantStub) SetTestsRun(tests []string) {
+	m.testsRun = tests
 }
 
 // blockingDealerStub creates executors that hold their worker until the run

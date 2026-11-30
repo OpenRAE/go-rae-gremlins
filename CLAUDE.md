@@ -239,7 +239,8 @@ cmd/                    - CLI commands (gremlins.go, unleash.go, cobra setup)
   internal/flags/      - Shared flag binding
 internal/
   configuration/        - Config handling (Viper-based)
-  coverage/            - Test coverage analysis
+  coverage/            - Test coverage analysis and the test map of test selection
+  deps/                - Packages that depend on each package, for cross-package testing
   diff/                - Git diff integration for incremental testing
   engine/              - Core mutation engine and AST traversal
   exclusion/           - File/pattern exclusion rules

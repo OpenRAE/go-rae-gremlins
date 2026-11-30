@@ -17,6 +17,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -111,9 +112,63 @@ func TestGetTestArgs(t *testing.T) {
 				integrationMode: tc.integrationMode,
 			}
 
-			if diff := cmp.Diff(tc.want, sut.getTestArgs(tc.pkg, tc.timeout)); diff != "" {
+			run := testRun{pkgs: []string{tc.pkg}}
+			if tc.integrationMode {
+				run = testRun{pkgs: []string{allPackagesArg}, fromRoot: true}
+			}
+			if diff := cmp.Diff(tc.want, sut.getTestArgs(run, tc.timeout)); diff != "" {
 				t.Errorf("getTestArgs() mismatch (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// testX is a test name of the test run tests.
+const testX = "TestX"
+
+func TestFeatureTestRunKey(t *testing.T) {
+	t.Parallel()
+
+	testCases := map[string]struct {
+		run  testRun
+		want string
+	}{
+		"a whole suite of one package is the package": {run: testRun{pkgs: []string{examplePackage}}, want: examplePackage},
+		"whole suites of packages":                    {run: testRun{pkgs: []string{"a", "b"}}, want: "a b"},
+		"selected tests":                              {run: testRun{pkgs: []string{"a"}, tests: []string{testX, "TestY"}}, want: "a -run ^(TestX|TestY)$"},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.run.key(); got != tc.want {
+				t.Errorf("key() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestFeatureFitKeepsACommandAtTheLimit checks the exact limit of the go test
+// command line: a command of maxCommandLine bytes runs as it is, and one
+// more byte runs ./... from the module root.
+func TestFeatureFitKeepsACommandAtTheLimit(t *testing.T) {
+	t.Parallel()
+
+	m := &mutantExecutor{}
+	base := commandLength(m.getTestArgs(testRun{pkgs: []string{"a", ""}}, maxTimeout))
+	// The empty package name stands for the second package; give it the
+	// bytes up to the limit.
+	atLimit := testRun{pkgs: []string{"a", strings.Repeat("p", maxCommandLine-base)}}
+	if got := commandLength(m.getTestArgs(atLimit, maxTimeout)); got != maxCommandLine {
+		t.Fatalf("command length = %d, want %d", got, maxCommandLine)
+	}
+
+	if got := m.fit(atLimit); got.fromRoot {
+		t.Errorf("fit(command of %d bytes).fromRoot = true, want false", maxCommandLine)
+	}
+	over := testRun{pkgs: []string{"a", strings.Repeat("p", maxCommandLine-base+1)}, tests: []string{testX}}
+	got := m.fit(over)
+	want := testRun{pkgs: []string{allPackagesArg}, tests: []string{testX}, fromRoot: true}
+	if diff := cmp.Diff(want, got, cmp.AllowUnexported(testRun{})); diff != "" {
+		t.Errorf("fit(command of %d bytes) mismatch (-want +got):\n%s", maxCommandLine+1, diff)
 	}
 }

@@ -52,7 +52,7 @@ layers:
   - id: cli
     directory: cmd
     description: The cobra commands, the shared flag binding and the binary entry point.
-    uses: [configuration, coverage, diff, engine, exclusion, execution, gomodule, log, mutator, report, typeinfo]
+    uses: [configuration, coverage, deps, diff, engine, exclusion, execution, gomodule, log, mutator, report, typeinfo]
     external:
       - path: github.com/spf13/cobra
         reason: The command and flag framework of the CLI.
@@ -83,6 +83,11 @@ layers:
     external:
       - path: golang.org/x/tools/cover
         reason: Parses the coverage profile of go test.
+  - id: deps
+    directory: internal/deps
+    description: Runs go list and gives the packages that depend on each package of the module.
+    uses: [process]
+    external: []
   - id: diff
     directory: internal/diff
     description: Runs git diff and gives the changed lines.
@@ -181,6 +186,7 @@ components:
       - flags
       - configuration
       - coverage
+      - deps
       - diff
       - engine
       - workdir
@@ -237,6 +243,11 @@ components:
     packages: [github.com/OpenRAE/go-rae-gremlins/internal/coverage]
     depends_on: [configuration, gomodule, log, process]
     modules: [golang.org/x/tools]
+  - id: deps
+    containers: [gremlins-cli]
+    description: Gets the packages that depend on each package from go list.
+    packages: [github.com/OpenRAE/go-rae-gremlins/internal/deps]
+    depends_on: [process]
   - id: diff
     containers: [gremlins-cli]
     description: Gets the changed lines from git diff.

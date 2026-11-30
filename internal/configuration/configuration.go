@@ -53,6 +53,8 @@ const (
 	UnleashMemoryBudgetKey        = "unleash.memory-budget"
 	UnleashIntegrationMode        = "unleash.integration"
 	UnleashSchemataKey            = "unleash.schemata"
+	UnleashTestSelectionKey       = "unleash.test-selection"
+	UnleashCrossPackageKey        = "unleash.cross-package"
 	UnleashExcludeFiles           = "unleash.exclude-files"
 	UnleashDiffRef                = "unleash.diff"
 	UnleashThresholdEfficacyKey   = "unleash.threshold.efficacy"
@@ -292,6 +294,8 @@ func typedKeys() map[string]func(any) error {
 		UnleashMemoryBudgetKey:        checkSize,
 		UnleashIntegrationMode:        checkBool,
 		UnleashSchemataKey:            checkBool,
+		UnleashTestSelectionKey:       checkBool,
+		UnleashCrossPackageKey:        checkBool,
 		UnleashExcludeFiles:           checkStringSlice,
 		UnleashDiffRef:                checkString,
 		UnleashThresholdEfficacyKey:   checkFloat,

@@ -178,6 +178,11 @@ func TestFeatureSchemataSkipReason(t *testing.T) {
 		"on":               {dealer: MutantExecutorDealer{schemata: true}, want: ""},
 		"dry_run":          {dealer: MutantExecutorDealer{schemata: true, dryRun: true}, want: "a dry run"},
 		"integration_mode": {dealer: MutantExecutorDealer{schemata: true, integrationMode: true}, want: "integration mode"},
+		"cross_package": {
+			dealer: MutantExecutorDealer{schemata: true, selection: selection{dependents: dependentsMap{}}},
+			want:   "cross-package testing",
+		},
+		"test_selection": {dealer: MutantExecutorDealer{schemata: true, selection: selection{tests: mappedStub{}}}, want: ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -473,3 +478,8 @@ func (w workDirStub) Get(string) (string, error) { return string(w), nil }
 func (workDirStub) Discard(string) error         { return nil }
 func (workDirStub) Clean()                       {}
 func (w workDirStub) WorkDir() string            { return string(w) }
+
+// dependentsMap is a DependentFinder with fixed dependents.
+type dependentsMap map[string][]string
+
+func (d dependentsMap) Dependents(pkg string) []string { return d[pkg] }

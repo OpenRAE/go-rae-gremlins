@@ -130,6 +130,68 @@ func TestCoverageRun(t *testing.T) {
 	}
 }
 
+// TestFeatureCoverageRunCrossPackageCoversDependents proves that with
+// cross-package testing, the coverage run runs the tests of the whole module
+// and records their coverage of the scanned packages (issue #249). A line
+// that only the tests of a dependent package execute is then covered, so its
+// mutants run and are not NOT COVERED.
+func TestFeatureCoverageRunCrossPackageCoversDependents(t *testing.T) {
+	testCases := map[string]struct {
+		callPath     string
+		coverPkg     string
+		wantCoverPkg string
+		wantTestPath string
+		intMode      bool
+	}{
+		"from root": {
+			callPath: ".", wantCoverPkg: " -coverpkg ./...", wantTestPath: allPackages,
+		},
+		"from folder": {
+			callPath: "vm", wantCoverPkg: " -coverpkg ./vm/...", wantTestPath: allPackages,
+		},
+		"from folder with a configured coverpkg": {
+			callPath: "vm", coverPkg: "./x/...", wantCoverPkg: " -coverpkg ./x/...", wantTestPath: allPackages,
+		},
+		"integration mode is not changed": {
+			callPath: "vm", intMode: true, wantCoverPkg: "", wantTestPath: allPackages,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			viper.Set(configuration.UnleashCrossPackageKey, true)
+			viper.Set(configuration.UnleashCoverPkgKey, tc.coverPkg)
+			viper.Set(configuration.UnleashIntegrationMode, tc.intMode)
+			defer viper.Reset()
+
+			wantWorkdir := filepath.Join("testdata", "valid")
+			wantFilePath, err := filepath.Abs(filepath.Join(wantWorkdir, "coverage"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			holder := &commandHolder{}
+			mod := gomodule.GoModule{Name: exampleModule, Root: t.TempDir(), CallingDir: tc.callPath}
+			cov := coverage.NewWithCmd(fakeExecCommandSuccess(t, holder), wantWorkdir, testBuildCache, mod)
+
+			if _, err := cov.Run(t.Context()); err != nil {
+				t.Fatalf("Run error = %v, want nil", err)
+			}
+
+			want := []string{
+				"go mod download",
+				"go list -buildvcs=false -export -deps -test " + tc.wantTestPath,
+				fmt.Sprintf("go test%s -count=1 -cover -coverprofile %v %s", tc.wantCoverPkg, wantFilePath, tc.wantTestPath),
+			}
+			var got []string
+			for _, e := range holder.events {
+				got = append(got, fmt.Sprintf("go %v", strings.Join(e.args, " ")))
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("Run() commands mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestFeatureCoverageRunUsesTemporaryBuildCache(t *testing.T) {
 	t.Setenv("GOCACHE", filepath.Join(t.TempDir(), "user-cache"))
 	workDir := t.TempDir()

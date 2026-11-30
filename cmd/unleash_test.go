@@ -31,6 +31,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
+	"github.com/OpenRAE/go-rae-gremlins/internal/engine"
+	"github.com/OpenRAE/go-rae-gremlins/internal/gomodule"
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
@@ -679,6 +682,56 @@ func TestFeatureUnleashDescartesFlags(t *testing.T) {
 			}
 			if f.DefValue != falseValue {
 				t.Errorf("flag %q default = %q, want %q", name, f.DefValue, falseValue)
+			}
+		})
+	}
+}
+
+// TestFeatureSelectionOptions checks the options of test selection and
+// cross-package testing: an error when the module cannot be listed, and no
+// option in integration mode, where each mutant runs the whole module.
+func TestFeatureSelectionOptions(t *testing.T) {
+	testCases := map[string]struct {
+		key         string
+		integration bool
+		wantErr     string
+	}{
+		"cross-package fails when go list fails": {
+			key: configuration.UnleashCrossPackageKey, wantErr: "failed to find the dependent packages",
+		},
+		"test selection fails when go list fails": {
+			key: configuration.UnleashTestSelectionKey, wantErr: "failed to map the tests to the code they execute",
+		},
+		"cross-package has no effect in integration mode": {
+			key: configuration.UnleashCrossPackageKey, integration: true,
+		},
+		"test selection has no effect in integration mode": {
+			key: configuration.UnleashTestSelectionKey, integration: true,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			configuration.Reset()
+			t.Cleanup(configuration.Reset)
+			configuration.Set(tc.key, true)
+			configuration.Set(configuration.UnleashIntegrationMode, tc.integration)
+			// The directory has no go.mod, so go list fails.
+			mod := gomodule.GoModule{Name: "example.com/none", Root: t.TempDir(), CallingDir: "."}
+			buildCache := t.TempDir()
+			c := coverage.New(t.TempDir(), buildCache, mod)
+			codeData := engine.CodeData{}
+
+			opts, err := selectionOptions(t.Context(), c, mod, buildCache, &codeData)
+
+			if tc.wantErr == "" {
+				if err != nil || len(opts) != 0 || codeData.Tests != nil {
+					t.Errorf("selectionOptions() = %d options, test map %v, error %v; want none", len(opts), codeData.Tests, err)
+				}
+
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("selectionOptions() error = %v, want an error with %q", err, tc.wantErr)
 			}
 		})
 	}
