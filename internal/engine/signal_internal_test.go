@@ -109,6 +109,21 @@ func TestFeatureSignalWriterFindsTheExitStatus(t *testing.T) {
 	}
 }
 
+// TestFeatureSignalWriterFindsEachSignal checks that signalWriter finds the
+// exit status of each signal up to 64, the largest signal number on Linux.
+func TestFeatureSignalWriterFindsEachSignal(t *testing.T) {
+	for n := 1; n <= 64; n++ {
+		status := "signal: " + syscall.Signal(n).String()
+		w := &signalWriter{}
+		if _, err := w.Write([]byte(status + "\nFAIL\tprobe\t0.003s\n")); err != nil {
+			t.Fatalf("Write() for signal %d = %v, want nil", n, err)
+		}
+		if got := w.signaled(); got != status {
+			t.Errorf("signaled() for signal %d = %q, want %q", n, got, status)
+		}
+	}
+}
+
 // TestFeatureSignalWriterBoundsItsMemory checks that the kept bytes do not
 // grow with the length of a line.
 func TestFeatureSignalWriterBoundsItsMemory(t *testing.T) {

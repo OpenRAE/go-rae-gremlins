@@ -71,7 +71,7 @@ type signalWriter struct {
 // Write scans p as the next part of the output. It never fails.
 func (w *signalWriter) Write(p []byte) (int, error) {
 	n := len(p)
-	for len(p) > 0 && w.status == "" {
+	for w.status == "" {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
 			w.add(p)
@@ -88,9 +88,7 @@ func (w *signalWriter) Write(p []byte) (int, error) {
 
 // add adds p to the current line.
 func (w *signalWriter) add(p []byte) {
-	if need := len(failLine) - len(w.head); need > 0 {
-		w.head = append(w.head, p[:min(need, len(p))]...)
-	}
+	w.head = append(w.head, p[:min(len(failLine)-len(w.head), len(p))]...)
 	w.tail = keepEnd(w.tail, p, signalKeep)
 }
 
@@ -118,13 +116,7 @@ func (w *signalWriter) signaled() string {
 
 // keepEnd appends p to buf and keeps only the last keep bytes.
 func keepEnd(buf, p []byte, keep int) []byte {
-	if len(p) >= keep {
-		return append(buf[:0], p[len(p)-keep:]...)
-	}
-	buf = append(buf, p...)
-	if extra := len(buf) - keep; extra > 0 {
-		buf = append(buf[:0], buf[extra:]...)
-	}
+	buf = append(buf, p[max(0, len(p)-keep):]...)
 
-	return buf
+	return append(buf[:0], buf[max(0, len(buf)-keep):]...)
 }
