@@ -8,7 +8,7 @@ LINT_BASE ?= origin/dev
 LINT_ADOPTION_BASE ?=
 GOVULNCHECK_VERSION=v1.9.0
 # The golang.org/x/tools version that go.mod requires. Review the tool before a change.
-FIELDALIGNMENT_VERSION=v0.48.0
+FIELDALIGNMENT_VERSION=v0.53.0
 BINARY_NAME=gremlins
 COVER_OUT=coverage.out
 TARGET=dist
