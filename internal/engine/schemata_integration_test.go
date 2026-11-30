@@ -58,6 +58,18 @@ type schemataRun struct {
 // It captures the process-wide log and holds the configuration lock.
 func runFixtureModule(t *testing.T, root, name string, extra map[string]any) schemataRun {
 	t.Helper()
+	run, err := runFixtureModuleErr(t, root, name, extra)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	return run
+}
+
+// runFixtureModuleErr is runFixtureModule, but it returns the error of the
+// engine run with the mutants that the run reported.
+func runFixtureModuleErr(t *testing.T, root, name string, extra map[string]any) (schemataRun, error) {
+	t.Helper()
 	// A generous margin: the adaptive timeout of a loaded machine must not
 	// stop a passing run, on either path, or the statuses differ for it.
 	settings := map[string]any{configuration.UnleashTimeoutSafetyMarginKey: 10}
@@ -88,15 +100,12 @@ func runFixtureModule(t *testing.T, root, name string, extra map[string]any) sch
 	}
 	eng := engine.New(mod, engine.CodeData{Cov: cov.Profile, Facts: facts}, dealer)
 	res, err := eng.Run(ctx)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
 	statuses := map[string]mutator.Status{}
 	for _, m := range res.Mutants {
 		statuses[fmt.Sprintf("%s %s", m.Position(), m.Type())] = m.Status()
 	}
 
-	return schemataRun{statuses: statuses, log: out.String()}
+	return schemataRun{statuses: statuses, log: out.String()}, err
 }
 
 // schemataCounts reads the placed and the go test counts of the schemata

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "issue": 253,
+  "summary": "A test run that a signal from outside Gremlins terminates gives no mutant status. internal/engine returns it as an error, as it returns other failures that the test run did not cause, so the run stops and does not pass. On the go test path, the error comes when a signal terminates the go command, or when the go test output shows that a signal terminated the test binary, the compiler, or the linker: the line before a FAIL line of the package ends with the exit status of that process, for example signal: killed. Before this change these runs gave KILLED or NOT VIABLE. On the schemata path, the error comes when a signal terminates the test binary. A stop by the memory watchdog stays MEMORY ERROR and a timeout stays TIMED OUT. No import, status, CLI flag, configuration key, JSON report field, or exit code changes.",
+  "changes": [
+    {
+      "package": "internal/engine"
+    }
+  ],
+  "contracts": [],
+  "contract_changes": {},
+  "policies": [],
+  "trust_boundaries": "The change classifies the result of the existing test runs from their exit status and output. It reads the output only in memory and keeps a bounded part of each line. It adds no process, file, network call, credential, or destination. The development checks stay local or in existing CI and execute no source. The other entries restate the unchanged modeled boundaries.",
+  "conflicts": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}

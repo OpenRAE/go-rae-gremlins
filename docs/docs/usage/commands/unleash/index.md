@@ -52,6 +52,11 @@ Gremlins does not look for mutants in test files, `testdata` and `vendor` direct
 
 A `TIMED OUT` mutant often stops a test, but the status does not show that a test detected it.
 
+A signal from outside Gremlins can terminate a test run, for example a kernel OOM kill under a cgroup memory limit.
+Then the tests give no result, and the mutant gets no status.
+Gremlins stops the run and reports the error with the signal, for example `signal: killed`.
+It does not write a report, and it exits with code 1.
+
 ## Go command settings
 
 Gremlins runs `go test` for the coverage step and for each mutant.

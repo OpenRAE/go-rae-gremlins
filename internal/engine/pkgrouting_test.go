@@ -36,7 +36,7 @@ const routingModule = "example.org/demo"
 // directory detect a boundary mutation of that file. A mutant that runs the
 // tests of another package lives.
 var routingModuleFiles = map[string]string{
-	"go.mod": "module " + routingModule + "\n\ngo 1.25\n",
+	goModFile: "module " + routingModule + "\n\ngo 1.25\n",
 	"demo.go": `package demo
 
 func Root(n int) bool { return n > 0 }

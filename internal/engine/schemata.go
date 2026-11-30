@@ -320,9 +320,10 @@ func (m MutantExecutorDealer) testBinaryArgs(timeout time.Duration) []string {
 // its timeout is TIMED OUT, a failed run is KILLED, and a passed run is
 // LIVED, whose elapsed time is a timeout sample of pkg. A prebuilt binary
 // cannot fail to build. An error not caused by the test run itself is
-// returned as an error. extra adds arguments to the binary, such as the
-// -test.run pattern of test selection. A selected run is a part of the test
-// suite of pkg, so the timeout of pkg also bounds it.
+// returned as an error. A run that a signal from outside Gremlins terminated
+// is such an error: the tests gave no result. extra adds arguments to the
+// binary, such as the -test.run pattern of test selection. A selected run is
+// a part of the test suite of pkg, so the timeout of pkg also bounds it.
 func (m MutantExecutorDealer) runBinary(
 	ctx context.Context, pkg, bin, dir string, env []string, out *headWriter, extra ...string,
 ) (mutator.Status, error) {
@@ -358,6 +359,10 @@ func (m MutantExecutorDealer) runBinary(
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
+		if !exitErr.Exited() {
+			return 0, fmt.Errorf("failed to run the test binary of %s: %w: %w", pkg, errSignaled, exitErr)
+		}
+
 		return mutator.Killed, nil
 	}
 	if err != nil {
