@@ -8,10 +8,13 @@ gremlins unleash [path] [flags]
 
 `path` is a directory in a Go module. The default is the current directory.
 Gremlins finds the module root from `path` and tests the mutants in `path` and its subdirectories.
+`path` can also be the package pattern `<dir>/...`, which tests the same mutants as `<dir>`.
+Gremlins stops with an error before the coverage run when `path` is not an existing directory or a `<dir>/...` pattern of one.
 
 ```shell
 gremlins unleash
 gremlins unleash ./internal/engine
+gremlins unleash ./...
 ```
 
 If the module build needs tags, use [`--tags`](#tags):
@@ -26,6 +29,7 @@ gremlins unleash --tags "tag1,tag2"
 2. It loads the types of the packages, to select only the mutants that can build.
 3. It finds the mutants and gives each one a [status](#mutant-statuses). See [Coverage](../../coverage.md).
 4. It applies each runnable mutant to a copy of the module and runs `go test`. Mutants run in parallel. See [Workers](workers.md).
+   With [`--schemata`](#schemata), it builds the test binaries once and runs each placed mutant with them.
 5. It writes the report to the console and, if set, to the [output file](#output).
 
 Gremlins does not look for mutants in test files, `testdata` and `vendor` directories, nested modules, and files or directories whose names start with `.` or `_`.
@@ -63,6 +67,9 @@ GOFLAGS='-gcflags=all=-l' gremlins unleash
 This example uses POSIX shell syntax.
 For the `GOFLAGS` format, see the [Go command documentation](https://pkg.go.dev/cmd/go#hdr-Environment_variables).
 Use the [`--tags`](#tags) flag for build tags. Gremlins does not read build tags from `GOFLAGS` when it finds mutants.
+
+With [`--schemata`](#schemata), a placed mutant runs its test binary without `go test`.
+The binary gets the same environment, and its `GOFLAGS` also hold the `-overlay` flag of the schema build.
 
 When the `GOCACHE` environment variable is not set, each run uses a new Go build cache in its temporary directory.
 Thus the run does not add to your default build cache.
@@ -473,6 +480,44 @@ Enables or disables the [REMOVE_SELF_ASSIGNMENTS](../../mutations/remove_self_as
 ```shell
 gremlins unleash --remove-self-assignments
 ```
+
+### Schemata
+
+:material-flag: `--schemata` · :material-sign-direction: Default: `false`
+
+Builds the test binary of each package once, with all the mutants that Gremlins can place in it (mutant schemata).
+Each placed mutant then runs that binary in a copy of the module.
+The environment variable `GREMLINS_MUTANT` gives the id of the mutant to the binary.
+A mutant does not pay the build of a test binary, so a run with many mutants is faster.
+
+```shell
+gremlins unleash --schemata
+```
+
+Gremlins builds the test binaries before the mutants run:
+
+1. It changes each mutation site of the packages to a test of the active mutant.
+   It then checks that the packages build.
+2. It builds the test binary of each package with `go test -c`, within the fallback [timeout](#timeout-coefficient).
+   It tries a build again once when a timeout, a signal, or a lack of memory stops it.
+3. It runs each test binary once without a mutant, in a copy of the module. A failed run gets one more try.
+
+A mutant that Gremlins cannot place runs with `go test`, as without `--schemata`.
+For example, Gremlins does not place the mutants of a package that does not build with the changed sites.
+It also does not place the mutants of a package whose test binary fails without a mutant.
+At the start of the mutant runs, Gremlins logs the number of placed mutants and the number of mutants that run with `go test`.
+A dry run and [integration mode](#integration-mode) do not use `--schemata`.
+
+A placed mutant gets the same status as with `go test`, with these exceptions:
+
+- A test that starts a child process with its own environment, without `GREMLINS_MUTANT`, runs the child without the mutant.
+- A test that reads the source files of its package reads the original source.
+- A placed mutant runs in a helper function or in a copy of its function. A test that checks stack frames or function names can see a difference.
+- The [adaptive timeout](#timeout-safety-margin) of a placed mutant uses the runs of the test binary, which do not include a build.
+
+To examine a schema build, set the environment variable `GREMLINS_SCHEMATA_KEEP` to a directory.
+Gremlins then copies the test binaries, the changed source files, and an `index.json` file into it.
+`index.json` gives the id, the position, and the type of each placed mutant.
 
 ### Tags
 

@@ -61,6 +61,7 @@ const (
 	paramOutputDiffStatuses = "output-diff-statuses"
 	paramOutput             = "output"
 	paramIntegrationMode    = "integration"
+	paramSchemata           = "schemata"
 	paramExcludeFiles       = "exclude-files"
 	paramTestCPU            = "test-cpu"
 	paramWorkers            = "workers"
@@ -152,20 +153,41 @@ func runUnleash(ctx context.Context) func(cmd *cobra.Command, args []string) err
 	}
 }
 
-// modulePath returns the absolute path in args, or the current directory when
-// args is empty.
+// modulePath returns the absolute directory of the target in args, or the
+// current directory when args is empty.
 func modulePath(args []string) (string, error) {
 	if len(args) > 0 {
-		path, err := filepath.Abs(args[0])
-		if err != nil {
-			return "", fmt.Errorf("impossible to resolve the module path: %w", err)
-		}
-
-		return path, nil
+		return targetDir(args[0])
 	}
 	path, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf("impossible to get the current directory: %w", err)
+	}
+
+	return path, nil
+}
+
+// targetDir returns the absolute directory of target. The target is a
+// directory, or the package pattern <dir>/..., which selects the same
+// packages as <dir>. Other forms return an error that names the target.
+func targetDir(target string) (string, error) {
+	dir := filepath.ToSlash(target)
+	if strings.HasSuffix(dir, "/...") {
+		dir = strings.TrimSuffix(dir, "...")
+	}
+	if strings.Contains(dir, "...") {
+		return "", fmt.Errorf("the target %q is not a directory or a <dir>/... package pattern", target)
+	}
+	path, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("impossible to resolve the target %q: %w", target, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("the target %q is not a directory: %w", target, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("the target %q is not a directory", target)
 	}
 
 	return path, nil
@@ -340,6 +362,10 @@ func unleashFlags() []*flags.Flag {
 		{
 			Name: paramIntegrationMode, CfgKey: configuration.UnleashIntegrationMode, Shorthand: "i", DefaultV: false,
 			Usage: "makes Gremlins run the complete test suite for each mutation",
+		},
+		{
+			Name: paramSchemata, CfgKey: configuration.UnleashSchemataKey, DefaultV: false,
+			Usage: "build the test binary of each package once and run each mutant with it (mutant schemata)",
 		},
 		{
 			Name: paramExcludeFiles, CfgKey: configuration.UnleashExcludeFiles, Shorthand: "E", DefaultV: []string(nil),

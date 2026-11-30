@@ -95,6 +95,7 @@
         "internal/mutator",
         "internal/process",
         "internal/report",
+        "internal/schemata",
         "internal/typeinfo"
       ],
       "test_allow": []
@@ -153,6 +154,13 @@
     },
     "internal/report/internal": {
       "allow": [],
+      "test_allow": []
+    },
+    "internal/schemata": {
+      "allow": [
+        "internal/log",
+        "internal/process"
+      ],
       "test_allow": []
     },
     "internal/typeinfo": {

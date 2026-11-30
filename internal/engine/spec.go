@@ -24,6 +24,7 @@ import (
 	"slices"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
 // ErrNoMutation means that the mutation type has no mutation for the
@@ -48,6 +49,11 @@ type spec interface {
 	// function that puts back the original AST exactly. It returns an error
 	// that wraps ErrNoMutation, and changes nothing, when n is not eligible.
 	mutate(n *NodeToken) (func(), error)
+
+	// edit describes the change that mutate makes to n, for the schema
+	// build. It returns false when n is not eligible. It reads only the
+	// original syntax.
+	edit(n *NodeToken) (schemata.Edit, bool)
 }
 
 // tokenSpec is a spec that replaces the operator token from a table. A
@@ -73,6 +79,14 @@ func (s tokenSpec) eligible(n *NodeToken) bool {
 	return ok && (s.accepts == nil || s.accepts(n))
 }
 
+func (s tokenSpec) edit(n *NodeToken) (schemata.Edit, bool) {
+	if !s.eligible(n) {
+		return schemata.Edit{}, false
+	}
+
+	return schemata.Edit{Kind: schemata.ReplaceToken, To: s.replacements[n.Tok()]}, true
+}
+
 func (s tokenSpec) mutate(n *NodeToken) (func(), error) {
 	orig := n.Tok()
 	if !s.eligible(n) {
@@ -96,6 +110,14 @@ func (s logicalSpec) tokens() []token.Token {
 
 func (s logicalSpec) eligible(n *NodeToken) bool {
 	return isNegation(n) || s.tokenSpec.eligible(n)
+}
+
+func (s logicalSpec) edit(n *NodeToken) (schemata.Edit, bool) {
+	if isNegation(n) {
+		return schemata.Edit{Kind: schemata.DoubleNegation}, true
+	}
+
+	return s.tokenSpec.edit(n)
 }
 
 func (s logicalSpec) mutate(n *NodeToken) (func(), error) {

@@ -311,20 +311,61 @@ func TestFeatureUnleashReportsCancellation(t *testing.T) {
 }
 
 func TestFeatureModulePath(t *testing.T) {
-	t.Run("relative argument", func(t *testing.T) {
-		dir := t.TempDir()
-		t.Chdir(dir)
-		cwd, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("os.Getwd error = %v", err)
-		}
-		want := filepath.Join(cwd, "some", "path")
+	targets := []struct {
+		name   string
+		target string
+		// want is relative to the current directory.
+		want string
+		// wantRoot expects the root directory of the volume of the current
+		// directory.
+		wantRoot bool
+		// wantErr expects an error that names the target.
+		wantErr bool
+	}{
+		{name: "directory", target: "some/path", want: filepath.Join("some", "path")},
+		{name: "package pattern of the current directory", target: "./...", want: "."},
+		{name: "package pattern of a directory", target: "some/path/...", want: filepath.Join("some", "path")},
+		{name: "package pattern of the root directory", target: "/...", wantRoot: true},
+		{name: "wildcard in a name", target: "some/pa...", wantErr: true},
+		{name: "wildcard in the middle", target: "some/.../path", wantErr: true},
+		{name: "bare wildcard", target: "...", wantErr: true},
+		{name: "missing directory", target: "some/missing", wantErr: true},
+		{name: "package pattern of a missing directory", target: "some/missing/...", wantErr: true},
+		{name: "file", target: "some/file.go", wantErr: true},
+	}
+	for _, tc := range targets {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			cwd, err := os.Getwd()
+			if err != nil {
+				t.Fatalf("os.Getwd error = %v", err)
+			}
+			if err := os.MkdirAll(filepath.Join(cwd, "some", "path"), 0o700); err != nil {
+				t.Fatalf("os.MkdirAll error = %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(cwd, "some", "file.go"), nil, 0o600); err != nil {
+				t.Fatalf("os.WriteFile error = %v", err)
+			}
 
-		got, err := modulePath([]string{filepath.Join("some", "path")})
-		if err != nil || got != want {
-			t.Errorf("modulePath([some/path]) = %q, %v; want %q, nil", got, err, want)
-		}
-	})
+			got, err := modulePath([]string{tc.target})
+
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), tc.target) {
+					t.Errorf("modulePath([%s]) = %q, %v; want an error that names %q", tc.target, got, err, tc.target)
+				}
+
+				return
+			}
+			want := filepath.Join(cwd, tc.want)
+			if tc.wantRoot {
+				want = filepath.VolumeName(cwd) + string(filepath.Separator)
+			}
+			if err != nil || got != want {
+				t.Errorf("modulePath([%s]) = %q, %v; want %q, nil", tc.target, got, err, want)
+			}
+		})
+	}
 
 	t.Run("current directory", func(t *testing.T) {
 		dir := t.TempDir()
@@ -404,11 +445,21 @@ func TestFeatureUnleashKeepsCallerDirectory(t *testing.T) {
 		{
 			name:      "relative module argument",
 			callerDir: ".",
-			args:      []string{"mod"},
+			args:      []string{workspaceModule},
 		},
 		{
 			name:      "subdirectory invocation",
-			callerDir: filepath.Join("mod", "pkg"),
+			callerDir: filepath.Join(workspaceModule, "pkg"),
+		},
+		{
+			name:      "package pattern of the current directory",
+			callerDir: workspaceModule,
+			args:      []string{"./..."},
+		},
+		{
+			name:      "package pattern of a module directory",
+			callerDir: ".",
+			args:      []string{"mod/pkg/..."},
 		},
 	}
 	for _, tc := range testCases {
@@ -438,8 +489,8 @@ func TestFeatureUnleashKeepsCallerDirectory(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(callerDir, "report.json")); err != nil {
 				t.Errorf("report in the caller directory: %v", err)
 			}
-			if callerDir != filepath.Join(workspace, "mod") {
-				if _, err := os.Stat(filepath.Join(workspace, "mod", "report.json")); err == nil {
+			if callerDir != filepath.Join(workspace, workspaceModule) {
+				if _, err := os.Stat(filepath.Join(workspace, workspaceModule, "report.json")); err == nil {
 					t.Error("report written to the module root, want the caller directory")
 				}
 			}
@@ -462,12 +513,16 @@ func TestRegressionUnleashFailsWhenReportCannotBeWritten(t *testing.T) {
 	configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
 	configuration.Set(configuration.UnleashOutputKey, output)
 
-	modDir := filepath.Join(workspace, "mod")
+	modDir := filepath.Join(workspace, workspaceModule)
 	err := runUnleash(context.Background())(nil, []string{modDir})
 	if err == nil || !strings.Contains(err.Error(), output) {
 		t.Errorf("runUnleash(%q) error = %v, want an error that names %q", modDir, err, output)
 	}
 }
+
+// workspaceModule is the directory of the module in the workspace of
+// newUnleashWorkspace.
+const workspaceModule = "mod"
 
 // newUnleashWorkspace returns a directory that contains the module mod with
 // one tested package in mod/pkg.
@@ -478,9 +533,9 @@ func newUnleashWorkspace(t *testing.T) string {
 		"func TestLess(t *testing.T) {\n" +
 		"\tif !Less(1, 2) {\n\t\tt.Error(\"Less(1, 2) = false\")\n\t}\n}\n"
 	files := map[string]string{
-		filepath.Join("mod", "go.mod"):             "module example.com/mod\n\ngo 1.21\n",
-		filepath.Join("mod", "pkg", "pkg.go"):      "package pkg\n\nfunc Less(a, b int) bool { return a < b }\n",
-		filepath.Join("mod", "pkg", "pkg_test.go"): pkgTest,
+		filepath.Join(workspaceModule, "go.mod"):             "module example.com/mod\n\ngo 1.21\n",
+		filepath.Join(workspaceModule, "pkg", "pkg.go"):      "package pkg\n\nfunc Less(a, b int) bool { return a < b }\n",
+		filepath.Join(workspaceModule, "pkg", "pkg_test.go"): pkgTest,
 	}
 	for name, content := range files {
 		path := filepath.Join(workspace, name)

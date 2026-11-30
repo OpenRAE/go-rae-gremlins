@@ -52,6 +52,7 @@ const (
 	UnleashTimeoutMinKey          = "unleash.timeout-min"
 	UnleashMemoryBudgetKey        = "unleash.memory-budget"
 	UnleashIntegrationMode        = "unleash.integration"
+	UnleashSchemataKey            = "unleash.schemata"
 	UnleashExcludeFiles           = "unleash.exclude-files"
 	UnleashDiffRef                = "unleash.diff"
 	UnleashThresholdEfficacyKey   = "unleash.threshold.efficacy"
@@ -290,6 +291,7 @@ func typedKeys() map[string]func(any) error {
 		UnleashTimeoutMinKey:          checkDuration,
 		UnleashMemoryBudgetKey:        checkSize,
 		UnleashIntegrationMode:        checkBool,
+		UnleashSchemataKey:            checkBool,
 		UnleashExcludeFiles:           checkStringSlice,
 		UnleashDiffRef:                checkString,
 		UnleashThresholdEfficacyKey:   checkFloat,

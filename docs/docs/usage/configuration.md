@@ -57,6 +57,7 @@ This file sets all the keys to their defaults:
 silent: false
 unleash:
   integration: false
+  schemata: false
   dry-run: false
   descartes: false
   tags: ""

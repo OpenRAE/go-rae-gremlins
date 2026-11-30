@@ -60,15 +60,23 @@ type ExecutorResult struct {
 // rollback. These can be overridden with nop functions in tests. Not an
 // ideal setup. In the future we can think of a better way to handle this.
 type MutantExecutorDealer struct {
-	wdDealer        workdir.Dealer
-	execContext     execContext
-	timeouts        *timeoutPlan
+	wdDealer    workdir.Dealer
+	execContext execContext
+	timeouts    *timeoutPlan
+	// schemaTimeouts is the timeout plan of the test runs of the schema
+	// build. Its samples are runs of a prebuilt binary, without the build
+	// time of a go test run.
+	schemaTimeouts *timeoutPlan
+	overlays       *overlayCache
+	// prepare makes the schema build: schemata.Prepare, or nil for it.
+	prepare         schemataPrepareFunc
 	mod             gomodule.GoModule
 	buildTags       string
 	buildCache      string
 	memory          memoryPlan
 	dryRun          bool
 	integrationMode bool
+	schemata        bool
 	testCPU         int
 }
 
@@ -102,13 +110,9 @@ func NewExecutorDealer(
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", configuration.UnleashTimeoutMinKey, err)
 	}
-	timeouts := newTimeoutPlan(
-		baseline.Elapsed,
-		minTimeout,
-		configuration.Get[int](configuration.UnleashTimeoutCoefficientKey),
-		configuration.Get[int](configuration.UnleashTimeoutSafetyMarginKey),
-		!integrationMode,
-	)
+	coefficient := configuration.Get[int](configuration.UnleashTimeoutCoefficientKey)
+	margin := configuration.Get[int](configuration.UnleashTimeoutSafetyMarginKey)
+	timeouts := newTimeoutPlan(baseline.Elapsed, minTimeout, coefficient, margin, !integrationMode)
 
 	// Integration mode runs the complete test suite for each mutant, so it
 	// halves the CPUs of each test run, as the worker pool halves the workers.
@@ -133,6 +137,9 @@ func NewExecutorDealer(
 		testCPU:         testCPU,
 		memory:          memory,
 		timeouts:        timeouts,
+		schemaTimeouts:  newTimeoutPlan(baseline.Elapsed, minTimeout, coefficient, margin, true),
+		overlays:        newOverlayCache(),
+		schemata:        configuration.Get[bool](configuration.UnleashSchemataKey),
 		execContext:     exec.CommandContext,
 	}
 
