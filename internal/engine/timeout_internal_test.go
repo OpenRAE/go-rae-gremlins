@@ -21,6 +21,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
+	"github.com/OpenRAE/go-rae-gremlins/internal/gomodule"
 )
 
 const (
@@ -146,6 +150,27 @@ func TestFeatureTimeoutPlanMinimum(t *testing.T) {
 				t.Errorf("timeout() with minimum %s after samples %v = %s, want %s", tc.minimum, tc.samples, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestFeatureNewExecutorDealerAppliesTheMinimumTimeoutToEachPlan checks that
+// the go test plan and the schema plan both get the minimum timeout.
+func TestFeatureNewExecutorDealerAppliesTheMinimumTimeoutToEachPlan(t *testing.T) {
+	setBudget(t, "64M")
+	prev := configuration.Get[string](configuration.UnleashTimeoutMinKey)
+	t.Cleanup(func() { configuration.Set(configuration.UnleashTimeoutMinKey, prev) })
+	configuration.Set(configuration.UnleashTimeoutMinKey, "90s")
+
+	dealer, err := NewExecutorDealer(gomodule.GoModule{}, nil, t.TempDir(), coverage.Result{Elapsed: time.Second})
+	if err != nil {
+		t.Fatalf("NewExecutorDealer() error = %v, want nil", err)
+	}
+
+	plans := map[string]*timeoutPlan{"go test": dealer.timeouts, "schema": dealer.schemaTimeouts}
+	for name, plan := range plans {
+		if got, want := plan.timeout(fastPkg), 90*time.Second; got != want {
+			t.Errorf("%s plan timeout() = %s, want the minimum %s", name, got, want)
+		}
 	}
 }
 

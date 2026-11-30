@@ -646,7 +646,7 @@ Write it as a Go duration with a unit, for example `30s` or `1m30s`.
 An empty value or `0` sets no minimum. A negative value or a number without a unit is not valid.
 
 The minimum applies to the fallback timeout and to the adaptive timeout.
-It also applies in [integration mode](#integration-mode).
+It also applies in [integration mode](#integration-mode) and to the test binary builds of [schemata](#schemata).
 If the fallback or the adaptive timeout is shorter than the minimum, the test run uses the minimum.
 
 The fallback and the adaptive timeouts come from test runs that pass.

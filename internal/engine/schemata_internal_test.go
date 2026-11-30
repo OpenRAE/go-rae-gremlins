@@ -326,7 +326,7 @@ func TestFeatureRunBinaryClassifies(t *testing.T) {
 			t.Parallel()
 			d := MutantExecutorDealer{
 				memory:         memoryPlan{limit: 50 << 20, slots: make(chan struct{}, 1)},
-				schemaTimeouts: newTimeoutPlan(tc.timeout, 1, 0, true),
+				schemaTimeouts: newTimeoutPlan(tc.timeout, 0, 1, 0, true),
 				execContext:    tc.command,
 			}
 			got, err := d.runBinary(context.Background(), "p", "bin", t.TempDir(), os.Environ(), nil)

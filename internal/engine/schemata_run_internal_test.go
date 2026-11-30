@@ -139,8 +139,8 @@ func newSchemataRunFixture(t *testing.T, mode string, prepare schemataPrepareFun
 		dealer: &MutantExecutorDealer{
 			wdDealer:       wdd,
 			execContext:    helperBinary(mode),
-			timeouts:       newTimeoutPlan(10*time.Second, 5, 0, true),
-			schemaTimeouts: newTimeoutPlan(10*time.Second, 5, 0, true),
+			timeouts:       newTimeoutPlan(10*time.Second, 0, 5, 0, true),
+			schemaTimeouts: newTimeoutPlan(10*time.Second, 0, 5, 0, true),
 			overlays:       newOverlayCache(),
 			mod:            mod,
 			buildCache:     t.TempDir(),
