@@ -36,7 +36,7 @@ jobs:
 ```
 
 Replace `<version>` with a version from the [release page](https://github.com/OpenRAE/go-rae-gremlins/releases).
-Gremlins needs Go 1.25 or later. If your `go.mod` selects an earlier Go version, set `go-version` to 1.25 or later.
+Gremlins needs Go 1.26 or later. If your `go.mod` selects an earlier Go version, set `go-version` to 1.26 or later.
 
 To set flags, add them to the `gremlins unleash` command. For example, `gremlins unleash --tags="tag1,tag2"`.
 A threshold that is not met makes the step fail. See [exit codes](../commands/index.md#exit-codes).

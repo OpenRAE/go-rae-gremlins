@@ -5,7 +5,7 @@ Gremlins finds a mutant that the tests do not detect. You then add a test that d
 
 ## Prerequisites
 
-- Go 1.25 or later.
+- Go 1.26 or later.
 - Gremlins. See [Install](install.md).
 - A shell on Linux, macOS, or Windows. The commands use POSIX shell syntax.
 

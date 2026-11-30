@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "issue": 248,
+  "summary": "Load complete type information when the go command is Go 1.27. golang.org/x/tools v0.48.0 cannot read Go 1.27 export data (version 5), so internal/typeinfo gave no operand facts. go.mod requires golang.org/x/tools v0.53.0, which reads that export data and needs Go 1.26. The go directive moves from 1.25.0 to 1.26.0, and go mod tidy moves golang.org/x/mod, golang.org/x/sync, and golang.org/x/sys. The Makefile installs fieldalignment v0.53.0, the x/tools version that go.mod requires; only its message text changes. The user documentation, the contributor guide, and the Ground Control description state the new minimum Go. No Go package import, CLI flag, configuration key, JSON report field, or exit code changes.",
+  "changes": [],
+  "contracts": [],
+  "trust_boundaries": "The type load still runs go list in the operator-selected module and reads source and export data. The dependency upgrade adds no service, credential, network destination, or persistence format. The unchanged modeled boundaries below are restated for admission.",
+  "conflicts": [],
+  "policies": [
+    "build",
+    "contributing",
+    "workflow"
+  ],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  },
+  "contract_changes": {}
+}

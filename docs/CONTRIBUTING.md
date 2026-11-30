@@ -41,7 +41,7 @@ The [maintenance plan](development/maintenance-plan.md) records this triage.
 3. Run `make hooks` again for each new clone, because Git does not copy local hooks.
 
 `make requirements` installs golangci-lint and the Go toolchain that `mise.toml` pins.
-It then uses that Go to install fieldalignment v0.48.0, the `golang.org/x/tools` version that `go.mod` requires.
+It then uses that Go to install fieldalignment v0.53.0, the `golang.org/x/tools` version that `go.mod` requires.
 `FIELDALIGNMENT_VERSION` in the [Makefile](../Makefile) sets this version.
 Review the tool before you change its version.
 

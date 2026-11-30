@@ -1,7 +1,7 @@
 # Install
 
 Install the `gremlins` binary from a release archive or from source.
-To run Gremlins, you also need Go 1.25 or later, because Gremlins runs `go test`.
+To run Gremlins, you also need Go 1.26 or later, because Gremlins runs `go test`.
 
 ## Pre-compiled binaries
 
@@ -42,7 +42,7 @@ All archives are `.tar.gz` files. A release also has a `checksums.txt` file with
 
 ### Go install
 
-You need the [Go toolchain](https://go.dev/dl/), 1.25 or later.
+You need the [Go toolchain](https://go.dev/dl/), 1.26 or later.
 
 ```shell
 go install github.com/OpenRAE/go-rae-gremlins/cmd/gremlins@v<version>
