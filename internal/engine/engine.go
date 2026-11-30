@@ -38,6 +38,7 @@ import (
 	"github.com/OpenRAE/go-rae-gremlins/internal/diff"
 	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workerpool"
 	"github.com/OpenRAE/go-rae-gremlins/internal/exclusion"
+	"github.com/OpenRAE/go-rae-gremlins/internal/log"
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 	"github.com/OpenRAE/go-rae-gremlins/internal/report"
 	"github.com/OpenRAE/go-rae-gremlins/internal/typeinfo"
@@ -430,11 +431,32 @@ func (mu *Engine) mutationStatus(cov fileCoverage, node *NodeToken) mutator.Stat
 }
 
 // executeTests runs an executor for each mutant of the stream on a worker
-// pool. It stops the pool when the stream ends or ctx is done, and returns
-// after all the started executors have reported. When an executor fails,
-// executeTests calls stop, so the discovery ends and no new mutant is
-// scheduled. It returns the joined executor errors.
+// pool. With schemata, it runs the mutants that the schema build places with
+// its test binaries (see executeSchemata). It stops the pool when the stream
+// ends or ctx is done, and returns after all the started executors have
+// reported. When an executor fails, executeTests calls stop, so the discovery
+// ends and no new mutant is scheduled. It returns the joined executor errors.
 func (mu *Engine) executeTests(ctx context.Context, stop context.CancelFunc) (report.Results, error) {
+	if d, ok := mu.jDealer.(*MutantExecutorDealer); ok && d.schemata {
+		reason := d.schemataSkipReason()
+		if reason == "" {
+			return mu.executeSchemata(ctx, stop, d)
+		}
+		log.Infof("Schemata: not used in %s\n", reason)
+	}
+
+	return mu.execute(ctx, stop, mu.mutantStream, mu.jDealer.NewExecutor)
+}
+
+// newExecutorFunc returns the executor of a mutant, as
+// ExecutorDealer.NewExecutor does.
+type newExecutorFunc func(mut mutator.Mutator, outCh chan<- ExecutorResult, wg *sync.WaitGroup) workerpool.Executor
+
+// execute runs the executor of newExecutor for each mutant of stream on a
+// worker pool, as executeTests describes.
+func (mu *Engine) execute(ctx context.Context, stop context.CancelFunc, stream <-chan mutator.Mutator,
+	newExecutor newExecutorFunc,
+) (report.Results, error) {
 	pool := workerpool.Initialize("mutator")
 	pool.Start(ctx)
 
@@ -446,7 +468,7 @@ func (mu *Engine) executeTests(ctx context.Context, stop context.CancelFunc) (re
 	go func() {
 		defer wg.Done()
 		defer pool.Stop()
-		mu.submit(ctx, pool, outCh, wg)
+		submit(ctx, pool, stream, newExecutor, outCh, wg)
 	}()
 
 	go func() {
@@ -472,22 +494,24 @@ func (mu *Engine) executeTests(ctx context.Context, stop context.CancelFunc) (re
 	return results(mutants), nil
 }
 
-// submit adds an executor to the pool for each mutant of the stream, until
-// the stream ends or ctx is done.
-func (mu *Engine) submit(ctx context.Context, pool *workerpool.Pool, outCh chan<- ExecutorResult, wg *sync.WaitGroup) {
+// submit adds the executor of newExecutor to the pool for each mutant of
+// stream, until the stream ends or ctx is done.
+func submit(ctx context.Context, pool *workerpool.Pool, stream <-chan mutator.Mutator, newExecutor newExecutorFunc,
+	outCh chan<- ExecutorResult, wg *sync.WaitGroup,
+) {
 	for {
 		var mut mutator.Mutator
 		select {
 		case <-ctx.Done():
 			return
-		case m, ok := <-mu.mutantStream:
+		case m, ok := <-stream:
 			if !ok {
 				return
 			}
 			mut = m
 		}
 		wg.Add(1)
-		if !pool.AppendExecutor(ctx, mu.jDealer.NewExecutor(mut, outCh, wg)) {
+		if !pool.AppendExecutor(ctx, newExecutor(mut, outCh, wg)) {
 			wg.Done()
 
 			return

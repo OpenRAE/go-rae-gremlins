@@ -1,4 +1,5 @@
 unleash:
+  schemata: true
   threshold:
     efficacy: 80
     mutant-coverage: 90

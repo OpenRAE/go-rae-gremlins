@@ -4,6 +4,8 @@ run:
   relative-path-mode: cfg
   modules-download-mode: readonly
   tests: true
+  # The integration tests are Go files of their packages too.
+  build-tags: [integration]
   timeout: 5m
 
 issues:

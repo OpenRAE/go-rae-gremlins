@@ -24,13 +24,17 @@ build:
 	mkdir -p ${BIN}
 	${GO_BUILD} -o ${BIN}/${BINARY_NAME} cmd/gremlins/main.go
 
+# The integration tag adds the tests that build and run Go programs with the
+# toolchain. Mutation runs and the regression proof run the tests without it.
+TEST_TAGS=integration
+
 .PHONY: test
 test:
-	${GO_TEST} -race ./...
+	${GO_TEST} -race -tags ${TEST_TAGS} ./...
 
 .PHONY: cover
 cover:
-	${GO_TEST} -race -covermode=atomic -cover -coverprofile ${COVER_OUT} ./...
+	${GO_TEST} -race -tags ${TEST_TAGS} -covermode=atomic -cover -coverprofile ${COVER_OUT} ./...
 
 .PHONY: requirements
 requirements:
@@ -123,7 +127,9 @@ architecture-design:
 ARCHCHECK_VERSION=v0.0.0-20261128001710-5746a1ce4bef
 # go-archcheck requires a newer Go than go.mod. CI sets GOTOOLCHAIN=local, so name the toolchain.
 ARCHCHECK_GO=go1.27.4
-ARCHCHECK=GOTOOLCHAIN=${ARCHCHECK_GO} ${GO_CMD} run github.com/OpenRAE/go-archcheck/cmd/archcheck@${ARCHCHECK_VERSION}
+# go-archcheck loads the packages with the environment of the process. GOFLAGS gives it the test
+# tags, so the model also applies to the files of those tags.
+ARCHCHECK=GOTOOLCHAIN=${ARCHCHECK_GO} GOFLAGS=-tags=${TEST_TAGS} ${GO_CMD} run github.com/OpenRAE/go-archcheck/cmd/archcheck@${ARCHCHECK_VERSION}
 ARCHCHECK_BASE ?= origin/dev
 .PHONY: archcheck archcheck-reserve
 archcheck:

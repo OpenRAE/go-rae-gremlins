@@ -1,0 +1,250 @@
+/*
+ * Copyright 2026 The Gremlins Authors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package schemata_test
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
+)
+
+// assignMutators are the mutators with a statement form.
+var assignMutators = []mutation{
+	invertAssignments, invertBitwiseAssignments, removeSelfAssignments,
+}
+
+// stmtMutators are the mutators TestFeatureStmtFormsBehave discovers: every one
+// with a form, so that expression sites nest inside statement sites.
+var stmtMutators = slices.Concat(formsMutators, assignMutators)
+
+// plainSource is src with the edit of p made, as the engine makes it.
+func plainSource(t *testing.T, src []byte, fset *token.FileSet, p plainMutant) []byte {
+	t.Helper()
+
+	return p.apply(fset, src)
+}
+
+// viable drops the mutants whose plain source does not type-check, which
+// the engine's type facts keep it from generating, and returns the dropped
+// ones.
+func viable(t *testing.T, src []byte, fset *token.FileSet, sites []schemata.Site, plain []plainMutant) ([]schemata.Site, []plainMutant, []plainMutant) {
+	t.Helper()
+	dropped := map[int]bool{}
+	var kept, gone []plainMutant
+	for _, p := range plain {
+		mfset := token.NewFileSet()
+		f, err := parser.ParseFile(mfset, "stmt.go", plainSource(t, src, fset, p), 0)
+		if err == nil {
+			conf := types.Config{Importer: importer.Default()}
+			_, err = conf.Check("fixture", mfset, []*ast.File{f}, nil)
+		}
+		if err != nil {
+			dropped[p.id] = true
+			gone = append(gone, p)
+
+			continue
+		}
+		kept = append(kept, p)
+	}
+	var out []schemata.Site
+	for _, s := range sites {
+		s.Muts = slices.DeleteFunc(slices.Clone(s.Muts), func(m schemata.Mutant) bool { return dropped[m.ID] })
+		if len(s.Muts) > 0 {
+			out = append(out, s)
+		}
+	}
+
+	return out, kept, gone
+}
+
+// stmtFixture is a testdata module rendered into one schema binary, with the
+// original and the sites' plain mutants to compare it against.
+type stmtFixture struct {
+	name      string
+	src       []byte
+	driver    []byte
+	fset      *token.FileSet
+	plain     []plainMutant
+	gone      []plainMutant // mutants dropped as not viable
+	schemaBin string
+	origBin   string
+	gomod     []byte
+}
+
+// renderFixture renders every site of the mutators mts in testdata/<name>
+// -- name.go, driven by name_test.go -- and builds the schema and the
+// original binary.
+func renderFixture(t *testing.T, name string, mts []mutation) *stmtFixture {
+	t.Helper()
+	dir := filepath.Join("testdata", name)
+	src, err := os.ReadFile(filepath.Join(dir, name+".go")) //nolint:gosec // G304: the path is a testdata fixture named by this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver, err := os.ReadFile(filepath.Join(dir, name+"_test.go")) //nolint:gosec // G304: the path is a testdata fixture named by this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	gomod, err := os.ReadFile(filepath.Join(dir, goModFile)) //nolint:gosec // G304: the path is a testdata fixture named by this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := &stmtFixture{name: name, src: src, driver: driver, fset: token.NewFileSet(), gomod: gomod}
+	f, info := typeCheck(t, fx.fset, name+".go", src)
+	df, err := parser.ParseFile(fx.fset, name+"_test.go", driver, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites, plain := discoverFor(f, mts)
+	sites, fx.plain, fx.gone = viable(t, src, fx.fset, sites, plain)
+	sites = schemata.GroupConstantSites(info, []*ast.File{f}, sites)
+
+	prefix := schemata.ChoosePrefix([]*ast.File{f, df})
+	h := &schemata.HelperSet{}
+	out, errs := schemata.Render(fx.fset, fx.fset.File(f.Pos()), src, sites, schemata.NewRewriter(info, nil, []*ast.File{f}, prefix, h))
+	for _, e := range errs {
+		t.Errorf("site at %s not rewritten: %v", fx.fset.Position(e.Site.Node.Pos()), e.Err)
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	if got, want := bytes.Count(beforeDuplicates(out), []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("rewrite has %d lines, original %d", got, want)
+	}
+	fx.schemaBin = buildFixture(t, map[string][]byte{
+		goModFile: gomod, name + ".go": out, name + "_test.go": driver, schemataFile: helperFile(t, h, name, prefix),
+	})
+	fx.origBin = buildFixture(t, map[string][]byte{goModFile: gomod, name + ".go": src, name + "_test.go": driver})
+
+	return fx
+}
+
+// runBehave is the subtest per run: with no mutant the schema must print
+// what the original does, containing each line of mustPrint; under each
+// mutant id it must print what the plain mutant prints.
+func (fx *stmtFixture) runBehave(t *testing.T, mustPrint []string) {
+	t.Helper()
+	t.Run("id0", func(t *testing.T) {
+		t.Parallel()
+		want := runFixture(t, fx.origBin)
+		for _, line := range mustPrint {
+			if !bytes.Contains(want, []byte(line)) {
+				t.Errorf("original output lacks %q:\n%s", line, want)
+			}
+		}
+		if got := runFixture(t, fx.schemaBin); !bytes.Equal(got, want) {
+			t.Errorf("schema without a mutant printed\n%s\nthe original printed\n%s", got, want)
+		}
+	})
+	for _, p := range fx.plain {
+		name := fmt.Sprintf("id%d_%s_%s_line%d", p.id, p.mt, p.tok, fx.fset.Position(p.pos).Line)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string][]byte{
+				goModFile: fx.gomod, fx.name + ".go": plainSource(t, fx.src, fx.fset, p), fx.name + "_test.go": fx.driver,
+			}
+			want := runFixture(t, buildFixture(t, files))
+			got := runFixture(t, fx.schemaBin, "GREMLINS_MUTANT="+strconv.Itoa(p.id))
+			if !bytes.Equal(got, want) {
+				t.Errorf("schema with mutant %d printed\n%s\nthe plain mutant printed\n%s", p.id, got, want)
+			}
+		})
+	}
+}
+
+// TestFeatureNewRewriterAssign is TestFeatureNewRewriter for the op= statement forms.
+func TestFeatureNewRewriterAssign(t *testing.T) {
+	t.Parallel()
+	ia := invertAssignments
+	ib := invertBitwiseAssignments
+	rs := removeSelfAssignments
+	cases := map[string]rewriterCase{
+		"add_block":         {src: "func f(x, y int) { x += y }", tok: token.ADD_ASSIGN, muts: []mutation{ia, rs}, want: "switch _zzActive { case 1: x -= y; case 2: x = y; default: x += y }"},
+		"rem_block_remove":  {src: "func f(x, y int) { x %= y }", tok: token.REM_ASSIGN, muts: []mutation{rs}, want: "switch _zzActive { case 1: x = y; default: x %= y }"},
+		"and_block":         {src: "func f(x, y int) { x &= /* c */ y }", tok: token.AND_ASSIGN, muts: []mutation{ib, rs}, want: "switch _zzActive { case 1: x |= /* c */ y; case 2: x = /* c */ y; default: x &= /* c */ y }"},
+		"andnot_block":      {src: "func f(x, y int) { x &^= y }", tok: token.AND_NOT_ASSIGN, muts: []mutation{ib}, want: "switch _zzActive { case 1: x &= y; default: x &^= y }"},
+		"string_block":      {src: "func f(s, t string) { s += t }", tok: token.ADD_ASSIGN, muts: []mutation{rs}, want: "switch _zzActive { case 1: s = t; default: s += t }"},
+		"generic_block":     {src: "func f[T ~int | ~string](x, y T) { x += y }", tok: token.ADD_ASSIGN, muts: []mutation{rs}, want: "switch _zzActive { case 1: x = y; default: x += y }"},
+		"case_body":         {src: "func f(x int) { switch { case x > 0: x += 1 } }", tok: token.ADD_ASSIGN, muts: []mutation{ia}, want: "switch _zzActive { case 1: x -= 1; default: x += 1 }"},
+		"comm_body":         {src: "func f(x int) { select { default: x *= 2 } }", tok: token.MUL_ASSIGN, muts: []mutation{ia}, want: "switch _zzActive { case 1: x /= 2; default: x *= 2 }"},
+		"labelled":          {src: "func f(x int) int { goto L\nL:\n\tx -= 1\n\treturn x }", tok: token.SUB_ASSIGN, muts: []mutation{ia}, want: "switch _zzActive { case 1: x += 1; default: x -= 1 }"},
+		"block_multiline":   {src: "func f(x, y int) {\n\tx +=\n\t\ty\n}", tok: token.ADD_ASSIGN, muts: []mutation{ia, rs}, want: "_zzADDA_SUBA_SET(1, 2, &x,\n\t\ty)"},
+		"for_post":          {src: "func f() { for i := 0; i < 3; i += 2 {} }", tok: token.ADD_ASSIGN, muts: []mutation{ia, rs}, want: "_zzADDA_SUBA_SET(1, 2, &i, 2)"},
+		"for_init":          {src: "func f(x float64) { for x /= 2; ; { break } }", tok: token.QUO_ASSIGN, muts: []mutation{ia}, want: "_zzQUOA_MULA(1, &x, 2)"},
+		"if_init":           {src: "func f(x int) bool { if x %= 3; x > 0 { return true }; return false }", tok: token.REM_ASSIGN, muts: []mutation{rs, ia}, want: "_zzREMA_SET_MULA(1, 2, &x, 3)"},
+		"switch_init_map":   {src: "func f(m map[string]uint, k string) { switch m[k] ^= 1; {} }", tok: token.XOR_ASSIGN, muts: []mutation{rs, ib}, want: "_zzMapXORA_SET_ANDA(1, 2, m, k, 1)"},
+		"type_switch_init":  {src: "func f(x int, v any) { switch x |= 1; v.(type) {} }", tok: token.OR_ASSIGN, muts: []mutation{ib}, want: "_zzORA_ANDA(1, &x, 1)"},
+		"simple_string":     {src: "func f(s string) { if s += \"x\"; s != \"\" {} }", tok: token.ADD_ASSIGN, muts: []mutation{rs}, want: "_zzADDA_SET(1, &s, \"x\")"},
+		"simple_string_map": {src: "type ns map[int]string\nfunc f(m ns) { if m[0] += \"x\"; true {} }", tok: token.ADD_ASSIGN, muts: []mutation{rs}, want: "_zzMapADDA_SET(1, m, 0, \"x\")"},
+		"simple_shl_same":   {src: "func f(x, n uint) { for ; x < 9; x <<= n {} }", tok: token.SHL_ASSIGN, muts: []mutation{rs, ib}, want: "_zzSHLA_SET_SHRA(1, 2, &x, n)"},
+		"simple_shl_const":  {src: "func f(x int8) { for ; x < 9; x <<= 1 {} }", tok: token.SHL_ASSIGN, muts: []mutation{rs, ib}, want: "_zzSHLA_SET_SHRA(1, 2, &x, 1)"},
+		"simple_shr_mixed":  {src: "func f(x uint64, n uint8) { for ; x > 0; x >>= n {} }", tok: token.SHR_ASSIGN, muts: []mutation{ib}, want: "_zzXSHRA_SHLA(1, &x, n)"},
+		"simple_shl_map":    {src: "func f(m map[int]int, n uint8) { for ; m[0] < 9; m[0] <<= n {} }", tok: token.SHL_ASSIGN, muts: []mutation{ib}, want: "_zzXMapSHLA_SHRA(1, m, 0, n)"},
+		"simple_named":      {src: "type c float32\nfunc f(x c) { if x *= 2; x > 0 {} }", tok: token.MUL_ASSIGN, muts: []mutation{ia, rs}, want: "_zzMULA_QUOA_SET(1, 2, &x, 2)"},
+		"nested_lhs":        {src: "func f(a []int, i int) { for ; ; a[i+1] -= 1 {} }", tok: token.SUB_ASSIGN, muts: []mutation{ia}, want: "_zzSUBA_ADDA(1, &a[i+1], 1)"},
+		// Refused: a mutant whose arm would not compile, a foreign mutator,
+		// and an operand neither form can reach.
+		"string_invert":       {src: "func f(s, t string) { s += t }", tok: token.ADD_ASSIGN, muts: []mutation{ia, rs}, refusal: "outside the helper's constraint"},
+		"generic_invert":      {src: "func f[T ~int | ~string](x, y T) { x += y }", tok: token.ADD_ASSIGN, muts: []mutation{ia}, refusal: "outside the helper's constraint"},
+		"shl_mixed_remove":    {src: "func f(x uint64, n uint8) { x <<= n }", tok: token.SHL_ASSIGN, muts: []mutation{rs}, refusal: "replaced with ="},
+		"shl_float_count":     {src: "func f(x int) { for ; ; x <<= 2.0 {} }", tok: token.SHL_ASSIGN, muts: []mutation{ib}, want: "_zzSHLA_SHRA(1, &x, 2.0)"},
+		"comparison_edit":     {src: "func f(x, y int) { x %= y }", tok: token.REM_ASSIGN, edits: []schemata.Edit{replace(token.EQL)}},
+		"generic_map_simple":  {src: "func f[M ~map[string]int](m M) { for ; ; m[\"a\"] += 1 {} }", tok: token.ADD_ASSIGN, muts: []mutation{ia}, refusal: "op-assign in a simple statement, neither addressable nor a map entry"},
+		"generic_map_multiln": {src: "func f[M ~map[string]int](m M) {\n\tm[\"a\"] +=\n\t\t1\n}", tok: token.ADD_ASSIGN, muts: []mutation{ia}, refusal: "neither addressable nor a map entry"},
+		"simple_generic_str":  {src: "func f[T ~int | ~string](x, y T) { for ; ; x += y {} }", tok: token.ADD_ASSIGN, muts: []mutation{rs}, want: "_zzADDA_SET(1, &x, y)"},
+		"no_files":            {src: "func f(x, y int) { x += y }", tok: token.ADD_ASSIGN, muts: []mutation{ia}, noFiles: true},
+	}
+	runRewriterCases(t, cases)
+}
+
+// TestFeatureNewRewriterBranch is TestFeatureNewRewriter for the break and continue form.
+func TestFeatureNewRewriterBranch(t *testing.T) {
+	t.Parallel()
+	lc := invertLoopCtrl
+	cases := map[string]rewriterCase{
+		"break_in_for":      {src: funcBreak, tok: token.BREAK, muts: []mutation{lc}, want: breakForm},
+		"continue_in_for":   {src: "func f(x int) { for x < 3 { continue } }", tok: token.CONTINUE, muts: []mutation{lc}, want: "if _zzActive == 1 { break } else { continue }"},
+		"break_in_range":    {src: "func f(s []int) { for range s { break } }", tok: token.BREAK, muts: []mutation{lc}, want: breakForm},
+		"break_switch_loop": {src: "func f(x int) { for { switch x { case 1: break } } }", tok: token.BREAK, muts: []mutation{lc}, want: breakForm},
+		"break_select_loop": {src: "func f() { for { select { default: break } } }", tok: token.BREAK, muts: []mutation{lc}, want: breakForm},
+		"label_break_loop":  {src: "func f() {\nL:\n\tfor { break L } }", tok: token.BREAK, muts: []mutation{lc}, want: "if _zzActive == 1 { continue L } else { break L }"},
+		"label_continue":    {src: "func f() {\nL:\n\tfor { for { continue L } } }", tok: token.CONTINUE, muts: []mutation{lc}, want: "if _zzActive == 1 { break L } else { continue L }"},
+		// Refused: a break whose continue would not compile, a goto, an edit
+		// that is not the other branch, and a site token that is not the node's.
+		"break_outside_loop":    {src: "func f(x int) { switch x { case 1: break } }", tok: token.BREAK, muts: []mutation{lc}, refusal: noLoopContinues},
+		"break_loop_in_funclit": {src: "func f() { for { _ = func() { switch { default: break } } } }", tok: token.BREAK, muts: []mutation{lc}, refusal: noLoopContinues},
+		"label_break_switch":    {src: "func f(x int) {\nL:\n\tswitch x { case 1: break L } }", tok: token.BREAK, muts: []mutation{lc}, refusal: noLoopContinues},
+		"label_break_other":     {src: "func f() {\nL:\n\tfor { for { break L } }\n}", tok: token.BREAK, muts: []mutation{lc}, want: "if _zzActive == 1 { continue L } else { break L }"},
+		"goto":                  {src: "func f() {\nL:\n\tgoto L }", tok: token.GOTO, edits: []schemata.Edit{replace(token.BREAK)}, refusal: "branch statement goto"},
+		"wrong_edit":            {src: funcBreak, tok: token.BREAK, edits: []schemata.Edit{replace(token.GOTO)}},
+		"two_branch_mutants":    {src: funcBreak, tok: token.BREAK, muts: []mutation{lc, lc}, want: "if _zzActive == 1 || _zzActive == 2 { continue } else { break }"},
+		"wrong_site_token":      {src: funcBreak, tok: token.BREAK, siteTok: token.CONTINUE, muts: []mutation{lc}},
+		"no_files":              {src: funcBreak, tok: token.BREAK, muts: []mutation{lc}, noFiles: true},
+	}
+	runRewriterCases(t, cases)
+}

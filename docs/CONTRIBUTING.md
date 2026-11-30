@@ -162,6 +162,14 @@ The [test assessment](development/test-assessment.md) records the gaps found aga
    go test -race ./internal/coverage -run '^TestCoverageParsesOutput$'
    ```
 
+   A test that builds and runs Go programs with the toolchain goes in a `_integration_test.go` file with the `integration` build tag.
+   Add `-tags integration` to run it:
+
+   ```shell
+   go test -race -tags integration ./internal/schemata -run '^TestFeatureFormsBehave$'
+   ```
+
+   `make test` and `make cover` include these tests. The mutation runs and the regression proof do not.
 4. Where it applies, examine the mutation results to measure test effectiveness.
 5. Format the changed Go files with the pinned formatter:
 

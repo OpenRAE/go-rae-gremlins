@@ -24,10 +24,12 @@ import (
 	"go/printer"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
 
 // snippetContext is the number of lines before and after the mutated line in
@@ -215,6 +217,70 @@ func (m *mutant) Apply() error {
 	m.mutatedSnippet = extractSnippet(payload, line, snippetContext)
 
 	return nil
+}
+
+// takeSnippets sets the original and the mutated snippets of the mutant from
+// its file in the module copy, and does not write the file. The schema path
+// runs the mutant without Apply, so its report gets the snippets that Apply
+// gives on the go test path. The AST is shared, so takeSnippets holds the
+// lock of the file and puts back the original AST before it returns.
+func (m *mutant) takeSnippets() error {
+	s, ok := m.reg.byType[m.mt]
+	if !ok {
+		return noMutation(m.mt, m.node.Tok())
+	}
+	m.src.mu.Lock()
+	defer m.src.mu.Unlock()
+
+	origFile, err := m.src.readWork(m.workDir)
+	if err != nil {
+		return err
+	}
+	line := m.src.line(m.node.snippetPos())
+	restore, err := s.mutate(m.node)
+	if err != nil {
+		return err
+	}
+	defer restore()
+	payload, err := m.src.source()
+	if err != nil {
+		return err
+	}
+	m.origSnippet = extractSnippet(origFile, line, snippetContext)
+	m.mutatedSnippet = extractSnippet(payload, line, snippetContext)
+
+	return nil
+}
+
+// candidate returns the mutant as a candidate of the schema build. root is
+// the absolute directory that the file names of the module are relative to:
+// the calling directory of the module. It returns false when the spec of the
+// mutant gives no edit.
+func (m *mutant) candidate(root string) (schemata.Candidate, bool) {
+	s, ok := m.reg.byType[m.mt]
+	if !ok {
+		return schemata.Candidate{}, false
+	}
+	edit, ok := s.edit(m.node)
+	if !ok {
+		return schemata.Candidate{}, false
+	}
+	at := m.src.set.PositionFor(m.node.TokPos, false)
+
+	return schemata.Candidate{
+		Edit:   edit,
+		File:   filepath.Join(root, filepath.FromSlash(m.src.name)),
+		Pkg:    m.pkg,
+		Line:   at.Line,
+		Column: at.Column,
+		Tok:    m.node.Tok(),
+	}, true
+}
+
+// fileDir returns the slash-separated directory of the file of the mutant,
+// relative to the calling directory of the module.
+func (m *mutant) fileDir() string {
+	return path.Dir(m.src.name)
 }
 
 // Rollback writes back the original file after the test and frees the

@@ -25,6 +25,12 @@
           "type": "boolean",
           "default": false
         },
+        "schemata": {
+          "title": "Mutant schemata",
+          "description": "Builds the test binary of each package once, with all the mutants that it can place, and runs each placed mutant with that binary. A mutant that it cannot place runs with go test. Integration mode and dry runs do not use it",
+          "type": "boolean",
+          "default": false
+        },
         "integration": {
           "title": "Integration mode",
           "description": "Runs the complete test suite for each mutant, not only the tests of the mutant's package",
