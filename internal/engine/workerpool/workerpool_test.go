@@ -300,6 +300,14 @@ func (fakeMutant) EquivalentReason() string {
 	panic("not used in test")
 }
 
+func (fakeMutant) TestsRun() []string {
+	panic("not used in test")
+}
+
+func (fakeMutant) SetTestsRun([]string) {
+	panic("not used in test")
+}
+
 func TestFeaturePoolCancelledSubmissionReturnsWhileQueueIsFull(t *testing.T) {
 	configuration.Set(configuration.UnleashWorkersKey, 1)
 	defer configuration.Reset()

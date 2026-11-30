@@ -30,6 +30,7 @@ import (
 	"github.com/OpenRAE/go-rae-gremlins/cmd/internal/flags"
 	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
 	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
+	"github.com/OpenRAE/go-rae-gremlins/internal/deps"
 	"github.com/OpenRAE/go-rae-gremlins/internal/diff"
 	"github.com/OpenRAE/go-rae-gremlins/internal/engine"
 	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workdir"
@@ -62,6 +63,8 @@ const (
 	paramOutput             = "output"
 	paramIntegrationMode    = "integration"
 	paramSchemata           = "schemata"
+	paramTestSelection      = "test-selection"
+	paramCrossPackage       = "cross-package"
 	paramExcludeFiles       = "exclude-files"
 	paramTestCPU            = "test-cpu"
 	paramWorkers            = "workers"
@@ -272,24 +275,77 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 		return report.Results{}, fmt.Errorf("failed to load the package types: %w", err)
 	}
 
-	wdDealer := workdir.NewCachedDealer(workDir, mod.Root)
-	defer wdDealer.Clean()
-
-	jDealer, err := engine.NewExecutorDealer(mod, wdDealer, buildCache, cProfile)
-	if err != nil {
-		return report.Results{}, err
-	}
-
 	codeData := engine.CodeData{
 		Cov:       cProfile.Profile,
 		Diff:      fDiff,
 		Exclusion: exclude,
 		Facts:     facts,
 	}
+	opts, err := selectionOptions(ctx, c, mod, buildCache, &codeData)
+	if err != nil {
+		return report.Results{}, err
+	}
+
+	wdDealer := workdir.NewCachedDealer(workDir, mod.Root)
+	defer wdDealer.Clean()
+
+	jDealer, err := engine.NewExecutorDealer(mod, wdDealer, buildCache, cProfile, opts...)
+	if err != nil {
+		return report.Results{}, err
+	}
 
 	mut := engine.New(mod, codeData, jDealer)
 
 	return mut.Run(ctx)
+}
+
+// selectionOptions returns the executor dealer options of cross-package
+// testing and test selection, and adds the test map to codeData.
+//
+// Cross-package testing needs only the import graph of the module, from one
+// go list. Test selection needs the test map, which runs each test alone. The
+// coverage of the map widens the coverage of codeData: the union holds each
+// line that a test of the map executes, also when the coverage run did not
+// see it.
+func selectionOptions(
+	ctx context.Context, c *coverage.Coverage, mod gomodule.GoModule, buildCache string, codeData *engine.CodeData,
+) ([]engine.ExecutorDealerOption, error) {
+	var opts []engine.ExecutorDealerOption
+	if requested(configuration.UnleashCrossPackageKey, paramCrossPackage) {
+		tags := configuration.Get[string](configuration.UnleashTagsKey)
+		graph, err := deps.New(ctx, deps.Config{Root: mod.Root, BuildCache: buildCache, Tags: tags})
+		if err != nil {
+			return nil, fmt.Errorf("failed to find the dependent packages: %w", err)
+		}
+		opts = append(opts, engine.WithDependents(graph))
+	}
+	if requested(configuration.UnleashTestSelectionKey, paramTestSelection) {
+		testMap, err := c.BuildTestMap(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to map the tests to the code they execute: %w", err)
+		}
+		opts = append(opts, engine.WithTestSelection(testMap))
+		codeData.Tests = testMap
+		codeData.Cov = coverage.Merge(codeData.Cov, testMap.Union())
+	}
+
+	return opts, nil
+}
+
+// requested tells if the boolean setting key is on and has an effect. In
+// integration mode, each mutant runs the tests of the whole module, so test
+// selection and cross-package testing have no effect.
+func requested(key, flag string) bool {
+	if !configuration.Get[bool](key) {
+		return false
+	}
+	if configuration.Get[bool](configuration.UnleashIntegrationMode) {
+		log.Infof("--%s has no effect in integration mode: each mutant runs the tests of the whole module\n", flag)
+
+		return false
+	}
+
+	return true
 }
 
 // scanPattern returns the package pattern of the directory that the run
@@ -366,6 +422,14 @@ func unleashFlags() []*flags.Flag {
 		{
 			Name: paramSchemata, CfgKey: configuration.UnleashSchemataKey, DefaultV: false,
 			Usage: "build the test binary of each package once and run each mutant with it (mutant schemata)",
+		},
+		{
+			Name: paramTestSelection, CfgKey: configuration.UnleashTestSelectionKey, DefaultV: false,
+			Usage: "run only the tests that execute each mutant, from a map of the code that each test executes",
+		},
+		{
+			Name: paramCrossPackage, CfgKey: configuration.UnleashCrossPackageKey, DefaultV: false,
+			Usage: "also run the tests of the packages that depend on the package of each mutant",
 		},
 		{
 			Name: paramExcludeFiles, CfgKey: configuration.UnleashExcludeFiles, Shorthand: "E", DefaultV: []string(nil),

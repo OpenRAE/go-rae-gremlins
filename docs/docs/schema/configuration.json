@@ -27,7 +27,19 @@
         },
         "schemata": {
           "title": "Mutant schemata",
-          "description": "Builds the test binary of each package once, with all the mutants that it can place, and runs each placed mutant with that binary. A mutant that it cannot place runs with go test. Integration mode and dry runs do not use it",
+          "description": "Builds the test binary of each package once, with all the mutants that it can place, and runs each placed mutant with that binary. A mutant that it cannot place runs with go test. Integration mode, dry runs, and cross-package testing do not use it",
+          "type": "boolean",
+          "default": false
+        },
+        "test-selection": {
+          "title": "Test selection",
+          "description": "Runs only the tests that execute each mutant. A map of the code that each test executes gives these tests. A mutant whose tests are not all known runs the complete test suites. Integration mode ignores it",
+          "type": "boolean",
+          "default": false
+        },
+        "cross-package": {
+          "title": "Cross-package testing",
+          "description": "Also runs the tests of the packages that depend on the package of each mutant. Integration mode ignores it",
           "type": "boolean",
           "default": false
         },

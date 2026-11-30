@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 	"github.com/OpenRAE/go-rae-gremlins/internal/schemata"
 )
@@ -115,6 +116,8 @@ type mutant struct {
 	pkg              string
 	workDir          string
 	equivalentReason string
+	covering         []coverage.TestID
+	testsRun         []string
 	origFile         []byte
 	origSnippet      []byte
 	mutatedSnippet   []byte
@@ -309,6 +312,23 @@ func (m *mutant) MutatedSnippet() []byte {
 // the mutant as equivalent, or an empty string.
 func (m *mutant) EquivalentReason() string {
 	return m.equivalentReason
+}
+
+// CoveringTests returns the tests of the test map that execute the coverage
+// position of the mutant, or nil without a test map.
+func (m *mutant) CoveringTests() []coverage.TestID {
+	return m.covering
+}
+
+// TestsRun returns the tests that ran against the mutant. It is empty when
+// the whole test suites of the tested packages ran.
+func (m *mutant) TestsRun() []string {
+	return m.testsRun
+}
+
+// SetTestsRun records the tests that ran against the mutant.
+func (m *mutant) SetTestsRun(tests []string) {
+	m.testsRun = tests
 }
 
 // SetEquivalentReason sets the review reason of the annotation that marks

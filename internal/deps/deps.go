@@ -19,20 +19,35 @@
 package deps
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"sort"
 	"strings"
+
+	"github.com/OpenRAE/go-rae-gremlins/internal/process"
 )
 
-// execContext runs a command, so tests can stand in for the go tool.
-type execContext = func(name string, args ...string) *exec.Cmd
+// execContext makes a command, as exec.CommandContext does, so tests can stand
+// in for the go tool.
+type execContext = func(ctx context.Context, name string, args ...string) *exec.Cmd
 
 // listFormat asks go list for what a dependency graph needs. Deps is already
 // transitive; the two import lists are not, and they are here because a package
 // whose TESTS import P exercises P even when none of its own code does. Leaving
 // them out would silently miss real coverage of the mutated package.
 const listFormat = `{{.ImportPath}}|{{join .Deps ","}}|{{join .TestImports ","}}|{{join .XTestImports ","}}`
+
+// Config is the module whose graph New builds.
+type Config struct {
+	// Root is the module root directory.
+	Root string
+	// BuildCache is the Go build cache of the run, an absolute path.
+	BuildCache string
+	// Tags is the comma-separated list of build tags, or "".
+	Tags string
+}
 
 // Graph holds, for each package, the packages that depend on it.
 type Graph struct {
@@ -58,19 +73,36 @@ func (g *Graph) Len() int {
 	return len(g.dependents)
 }
 
-// New builds the dependency graph of the packages under scanPath.
+// New builds the dependency graph of all the packages of the module.
 //
-// It costs one `go list`, which compiles nothing and runs nothing. That is the
-// whole of what cross-package mutation testing needs to know: unlike selecting
-// tests by coverage, "which packages could this change break" is answered
-// statically.
-func New(cmdContext execContext, scanPath string) (*Graph, error) {
-	out, err := cmdContext("go", "list", "-f", listFormat, scanPath).CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("impossible to list the packages of the module: %w\n%s", err, out)
+// It costs one `go list`, which runs nothing. A dependent package can be
+// anywhere in the module, also outside the directory that the run mutates, so
+// the list is always the whole module. The build tags decide which files, and
+// so which imports, a package has. The cancellation of ctx stops go list.
+func New(ctx context.Context, cfg Config) (*Graph, error) {
+	return NewWithCmd(ctx, exec.CommandContext, cfg)
+}
+
+// NewWithCmd is New with a custom execContext.
+func NewWithCmd(ctx context.Context, cmdContext execContext, cfg Config) (*Graph, error) {
+	args := []string{"list", "-buildvcs=false"}
+	if cfg.Tags != "" {
+		args = append(args, "-tags", cfg.Tags)
+	}
+	args = append(args, "-f", listFormat, "./...")
+	cmd := cmdContext(ctx, "go", args...)
+	cmd.Dir = cfg.Root
+	// exec.Cmd uses the last value of a duplicate variable, so GOCACHE
+	// replaces the value in the environment of Gremlins.
+	cmd.Env = append(cmd.Environ(), "GOCACHE="+cfg.BuildCache)
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	if err := process.Run(cmd); err != nil {
+		return nil, fmt.Errorf("impossible to list the packages of the module: %w\n%s", err, stderr.String())
 	}
 
-	return parse(string(out)), nil
+	return parse(out.String()), nil
 }
 
 type pkgInfo struct {

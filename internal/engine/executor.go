@@ -70,6 +70,7 @@ type MutantExecutorDealer struct {
 	overlays       *overlayCache
 	// prepare makes the schema build: schemata.Prepare, or nil for it.
 	prepare         schemataPrepareFunc
+	selection       selection
 	mod             gomodule.GoModule
 	buildTags       string
 	buildCache      string
@@ -171,6 +172,7 @@ func (m MutantExecutorDealer) NewExecutor(
 		testCPU:         m.testCPU,
 		memory:          m.memory,
 		timeouts:        m.timeouts,
+		selection:       m.selection,
 	}
 
 	return &mj
@@ -185,6 +187,7 @@ type mutantExecutor struct {
 	wg              *sync.WaitGroup
 	execContext     execContext
 	timeouts        *timeoutPlan
+	selection       selection
 	module          gomodule.GoModule
 	buildTags       string
 	buildCache      string
@@ -243,7 +246,7 @@ func (m *mutantExecutor) execute(ctx context.Context, workerName string) error {
 		return m.discard(workerName, fmt.Errorf("apply mutation at %s: %w", m.mutant.Position(), err))
 	}
 
-	status, runErr := m.runTests(ctx, rootDir, m.mutant.Pkg())
+	status, runErr := m.runTests(ctx, rootDir)
 	if runErr != nil {
 		runErr = fmt.Errorf("run tests of mutation at %s: %w", m.mutant.Position(), runErr)
 	}
@@ -275,11 +278,13 @@ func (m *mutantExecutor) discard(workerName string, cause error) error {
 	return cause
 }
 
-// runTests waits for a free slot of the memory budget, runs the tests for
-// pkg, and classifies the mutant status from the result. The timeout of pkg
-// is selected and starts when the slot is free. The elapsed time of a LIVED
-// test run is a timeout sample of pkg. A test run that passes its memory
-// limit is MEMORY ERROR. A mutant whose package does not compile must be NOT
+// runTests waits for a free slot of the memory budget, runs the tests of the
+// mutant, and classifies the mutant status from the result. The test run of
+// the mutant is its package, or with test selection and cross-package testing
+// the packages and tests that selection gives. The timeout of the run is
+// selected and starts when the slot is free. The elapsed time of a LIVED test
+// run is a timeout sample of the run. A test run that passes its memory limit
+// is MEMORY ERROR. A mutant whose package does not compile must be NOT
 // VIABLE, not KILLED: the test suite never ran, so it has no opinion on the
 // mutation. go test exits 1 for both a build failure and a genuine assertion
 // failure, so the exit code alone cannot distinguish them; the
@@ -288,20 +293,24 @@ func (m *mutantExecutor) discard(workerName string, cause error) error {
 // An error not caused by the test run itself (for example a missing `go`
 // executable) is returned as an error rather than folded into a status, so
 // an infrastructure failure is never reported as a passing mutant.
-func (m *mutantExecutor) runTests(ctx context.Context, rootDir, pkg string) (mutator.Status, error) {
+func (m *mutantExecutor) runTests(ctx context.Context, rootDir string) (mutator.Status, error) {
 	release, err := m.memory.reserve(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
 
-	timeout := m.timeouts.timeout(pkg)
+	run, key := m.testRun()
+	if len(run.names) > 0 {
+		m.mutant.SetTestsRun(run.names)
+	}
+	timeout := m.timeouts.timeout(key)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := m.execContext(ctx, "go", m.getTestArgs(pkg, timeout)...)
+	cmd := m.execContext(ctx, "go", m.getTestArgs(run, timeout)...)
 	cmd.Dir = m.mutant.Workdir()
-	if m.integrationMode {
+	if run.fromRoot {
 		cmd.Dir = rootDir
 	}
 	// exec.Cmd uses the last value of a duplicate variable, so GOTMPDIR and
@@ -330,19 +339,48 @@ func (m *mutantExecutor) runTests(ctx context.Context, rootDir, pkg string) (mut
 	}
 
 	if err != nil {
-		return 0, fmt.Errorf("failed to run tests for %s: %w", pkg, err)
+		return 0, fmt.Errorf("failed to run tests for %s: %w", key, err)
 	}
-	m.timeouts.record(pkg, elapsed)
+	m.timeouts.record(key, elapsed)
 
 	return mutator.Lived, nil
 }
 
-// getTestArgs returns the go test arguments for pkg with timeout. Outside
+// testRun returns the test run of the mutant and its timeout key. Integration
+// mode runs ./... from the module root, with the package of the mutant as
+// the key. A run whose command line is too long also runs ./... from the
+// module root, with the same tests.
+func (m *mutantExecutor) testRun() (testRun, string) {
+	pkg := m.mutant.Pkg()
+	if m.integrationMode {
+		return testRun{pkgs: []string{"./..."}, fromRoot: true}, pkg
+	}
+	run := m.selection.plan(m.mutant)
+	if commandLength(m.getTestArgs(run, maxTimeout)) > maxCommandLine {
+		run = testRun{pkgs: []string{"./..."}, tests: run.tests, names: run.names, fromRoot: true}
+	}
+
+	return run, run.key()
+}
+
+// commandLength returns the length of the go command line with args.
+func commandLength(args []string) int {
+	n := len("go")
+	for _, a := range args {
+		n += 1 + len(a)
+	}
+
+	return n
+}
+
+// getTestArgs returns the go test arguments of run with timeout. Outside
 // integration mode, -count=1 makes go test run the tests and not report a
 // cached result, so the elapsed time is a true timeout sample. go test reports
 // a finding of its vet checks as a build failure. A mutant that vet flags is
-// valid Go, so -vet=off lets the tests and not vet give its status.
-func (m *mutantExecutor) getTestArgs(pkg string, timeout time.Duration) []string {
+// valid Go, so -vet=off lets the tests and not vet give its status. A run of
+// more than one package tests one package at a time, which keeps it within
+// the memory limit of one mutant.
+func (m *mutantExecutor) getTestArgs(run testRun, timeout time.Duration) []string {
 	args := []string{"test"}
 	if m.buildTags != "" {
 		args = append(args, "-tags", m.buildTags)
@@ -357,18 +395,17 @@ func (m *mutantExecutor) getTestArgs(pkg string, timeout time.Duration) []string
 		args = append(args, "-cpu", fmt.Sprintf("%d", m.testCPU))
 	}
 
-	path := pkg
-	if m.integrationMode {
-		// One package at a time keeps the test run, which builds and runs
-		// every package, within the memory limit of one mutant.
+	if run.fromRoot || len(run.pkgs) > 1 {
 		args = append(args, "-p", "1")
-		path = "./..."
-	} else {
+	}
+	if !m.integrationMode {
 		args = append(args, "-count=1")
 	}
-	args = append(args, path)
+	if p := run.pattern(); p != "" {
+		args = append(args, "-run", p)
+	}
 
-	return args
+	return append(args, run.pkgs...)
 }
 
 // buildFailureMarkers are the markers cmd/go prints in place of a test's

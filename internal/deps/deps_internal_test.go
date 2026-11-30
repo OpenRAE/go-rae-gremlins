@@ -22,7 +22,13 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-func TestParse(t *testing.T) {
+// Packages of the dependency graph tests.
+const (
+	pkgA = "m/a"
+	pkgB = "m/b"
+)
+
+func TestFeatureParse(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]struct {
@@ -36,29 +42,29 @@ func TestParse(t *testing.T) {
 			out: "m/a|m/b,m/c||\n" +
 				"m/b|m/c||\n" +
 				"m/c|||\n",
-			pkg:  "m/b",
-			want: []string{"m/a"},
+			pkg:  pkgB,
+			want: []string{pkgA},
 		},
 		"transitive dependents come through Deps, which go list already flattens": {
 			out: "m/a|m/b,m/c||\n" +
 				"m/b|m/c||\n" +
 				"m/c|||\n",
 			pkg:  "m/c",
-			want: []string{"m/a", "m/b"},
+			want: []string{pkgA, pkgB},
 		},
 		// The one that is easy to miss: nothing in m/a's own code imports m/b,
 		// but its tests do, so a mutation in m/b can break m/a's tests.
 		"a package whose TESTS import it is a dependent too": {
 			out: "m/a||m/b|\n" +
 				"m/b|||\n",
-			pkg:  "m/b",
-			want: []string{"m/a"},
+			pkg:  pkgB,
+			want: []string{pkgA},
 		},
 		"an external test package counts the same way": {
 			out: "m/a|||m/b\n" +
 				"m/b|||\n",
-			pkg:  "m/b",
-			want: []string{"m/a"},
+			pkg:  pkgB,
+			want: []string{pkgA},
 		},
 		// A test import drags in its own dependencies: m/a's tests import m/b,
 		// and m/b uses m/c, so mutating m/c can break m/a's tests.
@@ -67,11 +73,11 @@ func TestParse(t *testing.T) {
 				"m/b|m/c||\n" +
 				"m/c|||\n",
 			pkg:  "m/c",
-			want: []string{"m/a", "m/b"},
+			want: []string{pkgA, pkgB},
 		},
 		"a package is never its own dependent": {
 			out:  "m/a|m/a||\n",
-			pkg:  "m/a",
+			pkg:  pkgA,
 			want: nil,
 		},
 		// Only module packages are reported: the standard library and the module
@@ -83,13 +89,13 @@ func TestParse(t *testing.T) {
 		},
 		"a package nothing depends on has no dependents": {
 			out:  "m/a|||\nm/b|||\n",
-			pkg:  "m/a",
+			pkg:  pkgA,
 			want: nil,
 		},
 		"lines that are not package lines are skipped": {
 			out:  "go: downloading example.com v1.0.0\nm/a|m/b||\nm/b|||\n",
-			pkg:  "m/b",
-			want: []string{"m/a"},
+			pkg:  pkgB,
+			want: []string{pkgA},
 		},
 	}
 
@@ -104,11 +110,11 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestNilGraphAnswersNothing(t *testing.T) {
+func TestFeatureNilGraphAnswersNothing(t *testing.T) {
 	t.Parallel()
 
 	var g *Graph
-	if got := g.Dependents("m/a"); got != nil {
+	if got := g.Dependents(pkgA); got != nil {
 		t.Errorf("want nil from a nil graph, got %v", got)
 	}
 	if got := g.Len(); got != 0 {

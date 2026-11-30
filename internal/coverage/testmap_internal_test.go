@@ -27,7 +27,15 @@ import (
 	"github.com/OpenRAE/go-rae-gremlins/internal/gomodule"
 )
 
-func TestParsePackageList(t *testing.T) {
+// Values of the test map tests.
+const (
+	testModule      = "example.com"
+	internalPattern = "./internal/..."
+	testOne         = "TestOne"
+	srcDir          = "/src"
+)
+
+func TestFeatureParsePackageList(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]struct {
@@ -37,7 +45,7 @@ func TestParsePackageList(t *testing.T) {
 		"reads the import path, the directory and whether there are tests": {
 			out: "example.com\t/src\t2\t0\nexample.com/vm\t/src/vm\t0\t1\n",
 			want: []testPackage{
-				{importPath: "example.com", dir: "/src", hasTests: true},
+				{importPath: testModule, dir: srcDir, hasTests: true},
 				{importPath: "example.com/vm", dir: "/src/vm", hasTests: true},
 			},
 		},
@@ -50,7 +58,7 @@ func TestParsePackageList(t *testing.T) {
 		"packages come back in a stable order": {
 			out: "example.com/vm\t/src/vm\t1\t0\nexample.com\t/src\t1\t0\n",
 			want: []testPackage{
-				{importPath: "example.com", dir: "/src", hasTests: true},
+				{importPath: testModule, dir: srcDir, hasTests: true},
 				{importPath: "example.com/vm", dir: "/src/vm", hasTests: true},
 			},
 		},
@@ -59,7 +67,7 @@ func TestParsePackageList(t *testing.T) {
 		"anything that is not a package line is skipped": {
 			out: "go: downloading example.com v1.0.0\nexample.com\t/src\t1\t0\n" +
 				"# example.com/broken\nexample.com/x\t/src/x\tnot-a-number\t0\n",
-			want: []testPackage{{importPath: "example.com", dir: "/src", hasTests: true}},
+			want: []testPackage{{importPath: testModule, dir: srcDir, hasTests: true}},
 		},
 		"no output at all yields no packages": {
 			out:  "",
@@ -79,7 +87,7 @@ func TestParsePackageList(t *testing.T) {
 	}
 }
 
-func TestParseTestNames(t *testing.T) {
+func TestFeatureParseTestNames(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]struct {
@@ -88,17 +96,17 @@ func TestParseTestNames(t *testing.T) {
 	}{
 		"keeps the names the binary listed": {
 			out:  "TestOne\nExampleTwo\nFuzzThree\n",
-			want: []string{"TestOne", "ExampleTwo", "FuzzThree"},
+			want: []string{testOne, "ExampleTwo", "FuzzThree"},
 		},
 		// The binary writes this to the same stream when it is coverage-built
 		// but not given a GOCOVERDIR, which is exactly how it is listed here.
 		"drops the GOCOVERDIR warning the binary prints while listing": {
 			out:  "TestOne\nwarning: GOCOVERDIR not set, no coverage data emitted\n",
-			want: []string{"TestOne"},
+			want: []string{testOne},
 		},
 		"drops anything else that is not a test name": {
 			out:  "BenchmarkOne\nTestOne\n--- FAIL: something\n",
-			want: []string{"TestOne"},
+			want: []string{testOne},
 		},
 		"no output at all yields no names": {
 			out:  "",
@@ -117,7 +125,7 @@ func TestParseTestNames(t *testing.T) {
 	}
 }
 
-func TestTestMapCoverPkg(t *testing.T) {
+func TestFeatureTestMapCoverPkg(t *testing.T) {
 	t.Parallel()
 
 	const pkg = "example.com/internal/vm"
@@ -134,32 +142,33 @@ func TestTestMapCoverPkg(t *testing.T) {
 		}
 	})
 
-	// With it, the point is to see a test in one package executing a line in
-	// another, which only whole-module instrumentation records.
-	t.Run("covers the whole module for cross-package", func(t *testing.T) {
+	// With it, the point is to see a test in one package executing the
+	// mutated code in another, so every binary instruments the scanned
+	// packages.
+	t.Run("covers the scanned packages for cross-package", func(t *testing.T) {
 		t.Parallel()
 
-		c := &Coverage{crossPackage: true}
-		if got := c.testMapCoverPkg(pkg); got != wholeModule {
-			t.Errorf("want %s, got %s", wholeModule, got)
+		c := &Coverage{crossPackage: true, mod: gomodule.GoModule{CallingDir: "internal/vm"}}
+		if got := c.testMapCoverPkg(pkg); got != "./internal/vm/..." {
+			t.Errorf("testMapCoverPkg(%s) = %s, want ./internal/vm/...", pkg, got)
 		}
 	})
 
 	t.Run("honours a configured cover-pkg either way", func(t *testing.T) {
 		t.Parallel()
 
-		for _, c := range []*Coverage{{coverPkg: "./internal/..."}, {coverPkg: "./internal/...", crossPackage: true}} {
-			if got := c.testMapCoverPkg(pkg); got != "./internal/..." {
+		for _, c := range []*Coverage{{coverPkg: internalPattern}, {coverPkg: internalPattern, crossPackage: true}} {
+			if got := c.testMapCoverPkg(pkg); got != internalPattern {
 				t.Errorf("want ./internal/..., got %s", got)
 			}
 		}
 	})
 }
 
-func TestMapScope(t *testing.T) {
+func TestFeatureMapScope(t *testing.T) {
 	t.Parallel()
 
-	mod := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "internal/vm"}
+	mod := gomodule.GoModule{Name: testModule, Root: ".", CallingDir: "internal/vm"}
 
 	t.Run("maps only the scanned path when mutants stay in their package", func(t *testing.T) {
 		t.Parallel()
@@ -176,36 +185,43 @@ func TestMapScope(t *testing.T) {
 		t.Parallel()
 
 		c := &Coverage{mod: mod, crossPackage: true}
-		if got := c.mapScope(); got != wholeModule {
-			t.Errorf("want %s, got %s", wholeModule, got)
+		if got := c.mapScope(); got != "./..." {
+			t.Errorf("mapScope() = %s, want ./...", got)
 		}
 	})
 }
 
-func TestCacheKeyChangesWithWhatItCovers(t *testing.T) {
+func TestFeatureCacheKeyChangesWithWhatItCovers(t *testing.T) {
 	t.Parallel()
 
-	base := cacheKey("./...", "")
+	base := cacheKey("./...", "", "", false)
 
-	// Both of these change what a profile means, across every package at once:
-	// the coverage scope decides which packages appear in it, and the build tags
-	// decide which files exist at all.
-	if cacheKey("./internal/...", "") == base {
-		t.Error("a different coverage scope must not share a cache")
+	// Each of these changes what a profile means, across every package at
+	// once: the scope decides which packages appear in it, the build tags
+	// decide which files exist at all, and the coverage packages and the
+	// cross-package mode decide which code a profile records.
+	if cacheKey(internalPattern, "", "", false) == base {
+		t.Error("a different scope must not share a cache")
 	}
-	if cacheKey("./...", "integration") == base {
+	if cacheKey("./...", "integration", "", false) == base {
 		t.Error("different build tags must not share a cache")
 	}
-	if cacheKey("./...", "") != base {
+	if cacheKey("./...", "", internalPattern, false) == base {
+		t.Error("different coverage packages must not share a cache")
+	}
+	if cacheKey("./...", "", "", true) == base {
+		t.Error("a cross-package map must not share a cache with a package map")
+	}
+	if cacheKey("./...", "", "", false) != base {
 		t.Error("the same inputs must give the same key")
 	}
 }
 
-func TestLoadCacheIsEmptyRatherThanWrong(t *testing.T) {
+func TestFeatureLoadCacheIsEmptyRatherThanWrong(t *testing.T) {
 	t.Parallel()
 
 	entry := cachedPackage{BuildID: "id", Tests: map[string]Profile{
-		"TestOne": {"a.go": {{StartLine: 1, StartCol: 2, EndLine: 3, EndCol: 4}}},
+		testOne: {"a.go": {{StartLine: 1, StartCol: 2, EndLine: 3, EndCol: 4}}},
 	}}
 
 	t.Run("a cache written with the same key round-trips", func(t *testing.T) {
@@ -233,8 +249,8 @@ func TestLoadCacheIsEmptyRatherThanWrong(t *testing.T) {
 		"a file that is not there":     {write: false, key: "k"},
 		"a file that is not json":      {write: true, content: "{not json", key: "k"},
 		"a cache from another version": {write: true, content: `{"version":999,"key":"k","packages":{"p":{}}}`, key: "k"},
-		"a cache under another key":    {write: true, content: `{"version":1,"key":"other","packages":{"p":{}}}`, key: "k"},
-		"a cache with no packages map": {write: true, content: `{"version":1,"key":"k"}`, key: "k"},
+		"a cache under another key":    {write: true, content: `{"version":2,"key":"other","packages":{"p":{}}}`, key: "k"},
+		"a cache with no packages map": {write: true, content: `{"version":2,"key":"k"}`, key: "k"},
 	}
 	for name, tc := range unusable {
 		t.Run(name, func(t *testing.T) {
@@ -259,11 +275,11 @@ func TestLoadCacheIsEmptyRatherThanWrong(t *testing.T) {
 	}
 }
 
-func TestCachePathIsOutsideTheModule(t *testing.T) {
+func TestFeatureCachePathIsOutsideTheModule(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	c := &Coverage{cacheDir: dir, mod: gomodule.GoModule{Name: "example.com", Root: "."}}
+	c := &Coverage{cacheDir: dir, mod: gomodule.GoModule{Name: testModule, Root: "."}}
 
 	path, err := c.cachePath()
 	if err != nil {
@@ -275,12 +291,114 @@ func TestCachePathIsOutsideTheModule(t *testing.T) {
 
 	// Two checkouts of the same module must not share a map: the same code at
 	// two paths can still map differently, and the second would inherit it.
-	other := &Coverage{cacheDir: dir, mod: gomodule.GoModule{Name: "example.com", Root: t.TempDir()}}
+	other := &Coverage{cacheDir: dir, mod: gomodule.GoModule{Name: testModule, Root: t.TempDir()}}
 	otherPath, err := other.cachePath()
 	if err != nil {
 		t.Fatalf("cachePath() error: %v", err)
 	}
 	if path == otherPath {
 		t.Error("two checkouts of the same module must not share a cache file")
+	}
+}
+
+func TestFeatureInputCollectorReadsTheTestLog(t *testing.T) {
+	t.Parallel()
+
+	// Temporary directories give absolute paths on every platform.
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "f")
+	pkgDir := filepath.Join(root, "vm")
+	testCases := map[string]struct {
+		logs []string
+		want testInputs
+		ok   bool
+	}{
+		"records environment variables, opened files and stats in the module": {
+			logs: []string{"# test log\ngetenv HOME\nopen testdata/a.txt\nstat " + filepath.Join(root, "go.mod") + "\n"},
+			want: testInputs{
+				Env:  []string{"HOME"},
+				Open: []string{filepath.Join(pkgDir, "testdata", "a.txt")},
+				Stat: []string{filepath.Join(root, "go.mod")},
+			},
+			ok: true,
+		},
+		"resolves a relative path after a chdir": {
+			logs: []string{"# test log\nchdir ..\nopen x.txt\n"},
+			want: testInputs{Open: []string{filepath.Join(root, "x.txt")}},
+			ok:   true,
+		},
+		"leaves out a path outside the module": {
+			logs: []string{"# test log\nopen " + outside + "\nopen ../../passwd\n"},
+			want: testInputs{},
+			ok:   true,
+		},
+		"joins the inputs of several test runs once each": {
+			logs: []string{"# test log\ngetenv A\n", "# test log\ngetenv A\ngetenv B\n"},
+			want: testInputs{Env: []string{"A", "B"}},
+			ok:   true,
+		},
+		"a missing test log makes the inputs unknown": {
+			logs: []string{"# test log\n", ""},
+			ok:   false,
+		},
+		"an unknown record makes the inputs unknown": {
+			logs: []string{"# test log\nexec something\n"},
+			ok:   false,
+		},
+		"a record without a name makes the inputs unknown": {
+			logs: []string{"# test log\ngetenv\n"},
+			ok:   false,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newInputCollector(root)
+			for _, l := range tc.logs {
+				c.add([]byte(l), pkgDir)
+			}
+			got, ok := c.inputs()
+			if ok != tc.ok {
+				t.Fatalf("inputs() ok = %v, want %v", ok, tc.ok)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("inputs() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestFeatureTestInputsHashFollowsTheContents(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"A": "1"}
+	lookup := func(name string) (string, bool) {
+		v, ok := env[name]
+
+		return v, ok
+	}
+	in := testInputs{Env: []string{"A", "UNSET"}, Open: []string{file, dir, filepath.Join(dir, "missing")}}
+	base, ok := in.hash(lookup)
+	if !ok {
+		t.Fatal("hash() ok = false, want true")
+	}
+
+	if again, _ := in.hash(lookup); again != base {
+		t.Errorf("hash() of the same inputs = %s, want %s", again, base)
+	}
+	env["A"] = "2"
+	if got, _ := in.hash(lookup); got == base {
+		t.Error("hash() did not change when an environment variable changed")
+	}
+	env["A"] = "1"
+	if err := os.WriteFile(file, []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := in.hash(lookup); got == base {
+		t.Error("hash() did not change when an opened file changed")
 	}
 }

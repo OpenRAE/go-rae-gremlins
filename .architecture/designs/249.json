@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "issue": 249,
+  "summary": "Port the upstream test selection (go-gremlins/gremlins#310) with ADR 0003. Two unleash flags, both off by default. --test-selection (unleash.test-selection): internal/coverage builds a test map. It compiles the test binary of each package once with go test -c -coverpkg, lists its tests, and runs each test alone with a coverage profile and a test log. The map is cached under the user cache directory for each module and checkout. A package entry is reused only when the build ID of its test binary is the same and the files in the module and the environment variables that the test log names have the same contents. internal/engine gets the per-test profiles in CodeData and finds the covering tests of each mutant at discovery with the fileCoverage rules of the mutant status, also for the extreme types. --cross-package (unleash.cross-package): the new internal/deps package runs one go list over the whole module and gives the packages whose code or tests depend on a package. The coverage run then runs the tests of the whole module with -coverpkg on the scanned packages. The executor runs one go test with the selected packages and a -run pattern. It runs the whole suites when a package is not mapped, no test is selected, or the pattern is too long. A command that is too long runs ./... from the module root. Each run uses the memory plan, process.RunBounded, -p 1 for more than one package, and a timeout key of its package list and pattern. The schemata path applies the -test.run pattern to the package binary. Cross-package testing does not use schemata. Each new go command uses the run build cache, the run context, and internal/process. A LIVED mutant names the tests that ran. mutator.Mutator gets TestsRun and SetTestsRun. New compatible contract additions: two flags, two keys, and their schema entries. No JSON report field or exit code changes.",
+  "changes": [
+    {
+      "package": "internal/deps",
+      "imports": [
+        "internal/process"
+      ],
+      "test_imports": []
+    },
+    {
+      "package": "cmd",
+      "imports": [
+        "cmd/internal/flags",
+        "internal/configuration",
+        "internal/coverage",
+        "internal/deps",
+        "internal/diff",
+        "internal/engine",
+        "internal/engine/workdir",
+        "internal/exclusion",
+        "internal/gomodule",
+        "internal/log",
+        "internal/mutator",
+        "internal/report",
+        "internal/typeinfo"
+      ],
+      "test_imports": [
+        "internal/configuration",
+        "internal/mutator"
+      ]
+    },
+    {
+      "package": "internal/coverage",
+      "imports": [
+        "internal/configuration",
+        "internal/gomodule",
+        "internal/log",
+        "internal/process"
+      ],
+      "test_imports": []
+    },
+    {
+      "package": "internal/engine"
+    },
+    {
+      "package": "internal/engine/workerpool"
+    },
+    {
+      "package": "internal/configuration"
+    },
+    {
+      "package": "internal/mutator"
+    },
+    {
+      "package": "internal/report"
+    }
+  ],
+  "contracts": [
+    "cli",
+    "configuration",
+    "schema"
+  ],
+  "contract_changes": {
+    "cli": "compatible",
+    "configuration": "compatible",
+    "schema": "compatible"
+  },
+  "policies": [
+    "model",
+    "guidance"
+  ],
+  "trust_boundaries": "The test map runs the tests of the module under test in the module itself, with the permissions of the user, as the coverage run does. It writes the test binaries, the profiles, and the test logs under the run work directory, and the map cache under the user cache directory. The cache holds only test names, coverage blocks, build IDs, and input hashes. A cache that does not decode, or whose inputs changed, is rebuilt. internal/deps runs go list, which compiles nothing and runs no test. No download, credential, destination, or provider is added. The development checks stay local or in existing CI and execute no source. The other entries restate the unchanged modeled boundaries.",
+  "conflicts": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}

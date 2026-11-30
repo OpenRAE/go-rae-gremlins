@@ -65,7 +65,10 @@ type Engine struct {
 
 // CodeData is used to check if the mutant should be executed.
 type CodeData struct {
-	Cov       coverage.Profile
+	Cov coverage.Profile
+	// Tests is the test map of test selection, or nil without it. The
+	// discovery gives each mutant the tests of the map that cover it.
+	Tests     TestProfiles
 	Diff      diff.Diff
 	Exclusion exclusion.Rules
 	// Facts are the operand facts of the module. The specs use them to
@@ -198,6 +201,7 @@ type sourceFile struct {
 	directives fileDirectives
 	pkg        string
 	cov        fileCoverage
+	tests      testCoverage
 }
 
 func (mu *Engine) runOnFile(ctx context.Context, fileName string) error {
@@ -222,6 +226,7 @@ func (mu *Engine) runOnFile(ctx context.Context, fileName string) error {
 		directives: dirs,
 		pkg:        mu.pkgName(fileName),
 		cov:        newFileCoverage(set, file, mu.codeData.Cov, built),
+		tests:      newTestCoverage(set, file, mu.codeData.Tests, built),
 	}
 	// Collect all the mutants of the file before the first one is sent. A
 	// running mutant changes the shared AST, so the discovery must not read
@@ -378,6 +383,8 @@ func (mu *Engine) hostBuilds(fileName string) (bool, error) {
 // types.
 func (mu *Engine) findMutations(sf *sourceFile, node *NodeToken) []*mutant {
 	var mutants []*mutant
+	var covering []coverage.TestID
+	coveringFound := false
 	for mt := range builtins.eligibleTypes(node) {
 		if !configuration.IsMutantTypeEnabled(mt) || sf.directives.ignores.ignored(node.TokPos, mt) {
 			continue
@@ -391,6 +398,12 @@ func (mu *Engine) findMutations(sf *sourceFile, node *NodeToken) []*mutant {
 			}
 		}
 		tm.SetStatus(status)
+		if status == mutator.Runnable {
+			if !coveringFound {
+				covering, coveringFound = sf.tests.covering(node.coverPos()), true
+			}
+			tm.covering = covering
+		}
 		mutants = append(mutants, tm)
 	}
 

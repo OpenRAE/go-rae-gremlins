@@ -58,6 +58,8 @@ silent: false
 unleash:
   integration: false
   schemata: false
+  test-selection: false
+  cross-package: false
   dry-run: false
   descartes: false
   tags: ""

@@ -33,6 +33,7 @@
         "cmd/internal/flags",
         "internal/configuration",
         "internal/coverage",
+        "internal/deps",
         "internal/diff",
         "internal/engine",
         "internal/engine/workdir",
@@ -71,6 +72,12 @@
         "internal/configuration",
         "internal/gomodule",
         "internal/log",
+        "internal/process"
+      ],
+      "test_allow": []
+    },
+    "internal/deps": {
+      "allow": [
         "internal/process"
       ],
       "test_allow": []

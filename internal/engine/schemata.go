@@ -66,9 +66,9 @@ type schemataPrepareFunc func(ctx context.Context, cfg schemata.BuildConfig, can
 	nullRun schemata.NullRunFunc) (schemata.Plan, error)
 
 // schemataSkipReason returns why the run does not use schemata, or "" when it
-// does: schemata is off, the run is a dry run, which runs no mutant, or the
-// run is in integration mode, where each mutant runs the tests of the whole
-// module.
+// does: schemata is off, the run is a dry run, which runs no mutant, the run
+// is in integration mode, where each mutant runs the tests of the whole
+// module, or the run tests the dependent packages of each mutant.
 func (m MutantExecutorDealer) schemataSkipReason() string {
 	switch {
 	case !m.schemata:
@@ -77,6 +77,11 @@ func (m MutantExecutorDealer) schemataSkipReason() string {
 		return "a dry run"
 	case m.integrationMode:
 		return "integration mode"
+	case m.selection.dependents != nil:
+		// The schema build has a test binary for each package of a placed
+		// mutant only, and a dependent package needs the mutant in its own
+		// binary.
+		return "cross-package testing"
 	}
 
 	return ""
@@ -315,8 +320,12 @@ func (m MutantExecutorDealer) testBinaryArgs(timeout time.Duration) []string {
 // its timeout is TIMED OUT, a failed run is KILLED, and a passed run is
 // LIVED, whose elapsed time is a timeout sample of pkg. A prebuilt binary
 // cannot fail to build. An error not caused by the test run itself is
-// returned as an error.
-func (m MutantExecutorDealer) runBinary(ctx context.Context, pkg, bin, dir string, env []string, out *headWriter) (mutator.Status, error) {
+// returned as an error. extra adds arguments to the binary, such as the
+// -test.run pattern of test selection. A selected run is a part of the test
+// suite of pkg, so the timeout of pkg also bounds it.
+func (m MutantExecutorDealer) runBinary(
+	ctx context.Context, pkg, bin, dir string, env []string, out *headWriter, extra ...string,
+) (mutator.Status, error) {
 	release, err := m.memory.reserve(ctx)
 	if err != nil {
 		return 0, err
@@ -327,7 +336,7 @@ func (m MutantExecutorDealer) runBinary(ctx context.Context, pkg, bin, dir strin
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := m.execContext(ctx, bin, m.testBinaryArgs(timeout)...)
+	cmd := m.execContext(ctx, bin, append(m.testBinaryArgs(timeout), extra...)...)
 	cmd.Dir = dir
 	// With an Env, exec.Cmd does not set PWD. A test that runs the go
 	// command passes its directory on to it.
@@ -459,7 +468,8 @@ func (s *schemaExecutor) execute(ctx context.Context, workerName string) error {
 
 // run runs the test binary of the package of the mutant, with the mutant
 // active, in the directory of the file of the mutant in the module copy at
-// rootDir: the directory where go test runs the binary.
+// rootDir: the directory where go test runs the binary. With test selection,
+// the binary runs only the covering tests of the mutant.
 func (s *schemaExecutor) run(ctx context.Context, rootDir string) (mutator.Status, error) {
 	d := s.dealer
 	pkg := s.mutant.Pkg()
@@ -480,7 +490,13 @@ func (s *schemaExecutor) run(ctx context.Context, rootDir string) (mutator.Statu
 		return 0, err
 	}
 
-	return d.runBinary(ctx, pkg, bin, dir, d.schemaEnv(overlay, s.id), nil)
+	var extra []string
+	if run := d.selection.plan(s.mutant); run.pattern() != "" {
+		s.mutant.SetTestsRun(run.names)
+		extra = append(extra, "-test.run="+run.pattern())
+	}
+
+	return d.runBinary(ctx, pkg, bin, dir, d.schemaEnv(overlay, s.id), nil, extra...)
 }
 
 // overlayCache holds, for each schema build and module copy, the overlay

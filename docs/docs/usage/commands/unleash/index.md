@@ -26,8 +26,10 @@ gremlins unleash --tags "tag1,tag2"
 ## Run steps
 
 1. Gremlins runs the tests of the scanned directory once with a coverage profile. The tests must pass.
+   With [`--cross-package`](#cross-package-testing), it runs the tests of all the packages of the module.
 2. It loads the types of the packages, to select only the mutants that can build.
 3. It finds the mutants and gives each one a [status](#mutant-statuses). See [Coverage](../../coverage.md).
+   With [`--test-selection`](#test-selection), it first maps each test to the code that it executes.
 4. It applies each runnable mutant to a copy of the module and runs `go test`. Mutants run in parallel. See [Workers](workers.md).
    With [`--schemata`](#schemata), it builds the test binaries once and runs each placed mutant with them.
 5. It writes the report to the console and, if set, to the [output file](#output).
@@ -134,6 +136,29 @@ When it is empty, each test records the coverage of its own package only.
 ```shell
 gremlins unleash --coverpkg "./internal/...,./pkg/..."
 ```
+
+### Cross-package testing
+
+:material-flag: `--cross-package` · :material-sign-direction: Default: `false`
+
+Runs the tests of the packages that depend on the package of the mutant, in addition to the tests of its package.
+A dependent package imports the package of the mutant, directly or through other packages, in its code or in its tests.
+Without this flag, a mutant that only the tests of another package detect is `LIVED` or `NOT COVERED`.
+
+```shell
+gremlins unleash --cross-package
+```
+
+With this flag:
+
+- The coverage run runs the tests of all the packages of the module, with coverage of the scanned packages.
+  A [`--coverpkg`](#cover-packages) value replaces the scanned packages.
+- Gremlins runs `go list` once to find the dependent packages in the whole module, also outside `path`.
+- The `go test` command of a mutant tests its package and the dependent packages, one package at a time.
+
+Each mutant builds and tests more packages, so the run is slower and can use more memory.
+The mutants run with `go test`, and not with [`--schemata`](#schemata).
+[Integration mode](#integration-mode) ignores this flag, because each mutant runs the tests of the whole module.
 
 ### Exclude files
 
@@ -349,13 +374,6 @@ Integration mode changes these settings:
 
 Integration mode is usually much slower. The results can be different from normal mode.
 
-[//]: # (@formatter:off)
-!!! tip
-    If what you want is the cross-package tests and not the whole suite,
-    [test selection](#test-selection) runs exactly the tests that execute the mutated line,
-    wherever they live, instead of every test in the module.
-[//]: # (@formatter:on)
-
 ```shell
 gremlins unleash --integration
 ```
@@ -513,7 +531,7 @@ A mutant that Gremlins cannot place runs with `go test`, as without `--schemata`
 For example, Gremlins does not place the mutants of a package that does not build with the changed sites.
 It also does not place the mutants of a package whose test binary fails without a mutant.
 At the start of the mutant runs, Gremlins logs the number of placed mutants and the number of mutants that run with `go test`.
-A dry run and [integration mode](#integration-mode) do not use `--schemata`.
+A dry run, [integration mode](#integration-mode), and [cross-package testing](#cross-package-testing) do not use `--schemata`.
 
 A placed mutant gets the same status as with `go test`, with these exceptions:
 
@@ -557,87 +575,58 @@ gremlins unleash --test-cpu=1
 
 :material-flag: `--test-selection` · :material-sign-direction: Default: `false`
 
-By default Gremlins runs every test in the package where the mutant is. Package membership is a
-guess at which tests could notice a mutation; coverage is the answer. With this flag Gremlins
-runs only the tests **of that package** that actually execute the mutated line.
-
-This cannot cost more than not using it. The package is the same one, so its test binary was
-being built and its fixtures paid for either way; the only difference is that fewer of its tests
-run. Measured on a module of 450 mutants, it performed 24% of the test executions the whole-suite
-behaviour did.
-
-When a mutant survives, the report names the tests that ran against it:
-
-```
-       LIVED CONDITIONALS_BOUNDARY at vm/vm.go:6:10
-         not caught by: example.com/vm.TestSize, example.com/vm.TestClamp
-```
-
-The map that makes this possible cannot be read out of a coverage profile, because Go's profile
-does not record which test executed a block. Gremlins builds it by running each test on its own
-with coverage over the whole module, which costs one process per test — but only once. The map is
-cached between runs, under `gremlins/testmap` in your user cache directory, keyed per module and
-per checkout. A package is re-mapped only when the build ID of its test binary changes, which is
-Go's own hash over that package's source *and* every dependency's. On an unchanged tree the map
-costs one compile per package and no test runs at all.
+Runs only the tests that execute the mutant, not all the tests of its package.
+With [`--cross-package`](#cross-package-testing), these tests can also be in the dependent packages.
 
 ```shell
 gremlins unleash --test-selection
 ```
 
-[//]: # (@formatter:off)
-!!! warning
-    The build ID cannot see state outside the build. A test whose coverage depends on a database,
-    a clock, or the network can map differently on two runs of the same binary, and the cache
-    holds that for longer than a single run would. Delete the cache directory to force a full
-    re-map.
-[//]: # (@formatter:on)
+A Go coverage profile does not show which test executed a block. Thus Gremlins makes a test map before the mutants run:
 
-[//]: # (@formatter:off)
-!!! note
-    Selection is only ever used where the map is complete. If a package's tests cannot all be
-    mapped — one of them fails to run, for instance — that package runs its whole suite, which is
-    the behaviour without the flag. The same happens for a mutant the map has nothing to say
-    about, and in `--integration` mode, where the whole module runs for every mutant by design.
-[//]: # (@formatter:on)
+1. It builds the test binary of each package once with `go test -c`, with coverage of the package.
+   With `--cross-package`, it builds the binaries of all the packages of the module, with coverage of the scanned packages.
+2. It runs each test of each binary alone, and keeps the coverage profile of the test.
 
-### Cross package
+The test map adds to the coverage of the coverage run, so a mutant that a test of the map executes is covered.
+The `go test` command of a mutant gets a `-run` pattern with the tests that execute the mutant.
+With [`--schemata`](#schemata), the test binary of a placed mutant gets the same pattern.
 
-:material-flag: `--cross-package` · :material-sign-direction: Default: `false`
+When a mutant lives, the report gives the tests that ran:
 
-Tests a mutant against the packages that **depend on** the one it is in, not only that one. A
-mutation can only break a package that uses the mutated code, so those are the packages worth
-running — and package scoping never runs them, which is how a mutant your suite does catch gets
-reported as surviving. That is
-[go-gremlins/gremlins#224](https://github.com/go-gremlins/gremlins/issues/224), where a
-maintainer filed a bug against a `LIVED` verdict that was correct for what it had measured.
-
-It needs no coverage map and no mapping phase. Which packages a change could break is a question
-about imports, and one `go list` answers it — including packages whose *tests* import the mutated
-one, which exercise it even when their own code does not.
-
-```shell
-gremlins unleash --cross-package
+```text
+       LIVED CONDITIONALS_BOUNDARY at vm/vm.go:6:10
+         not caught by: example.com/vm.TestSize, example.com/vm.TestClamp
 ```
 
-It is off by default because it is not free: the packages it adds are recompiled by the mutation,
-and each pays its own test fixtures. On a module of 450 mutants the mutant phase went from 15.4 to
-22.4 minutes, and the widest runs exhausted a 3 GB memory cap.
+A mutant runs all the tests of its packages in these cases:
 
-### Combining the two
+- The test map does not have all the tests of a package of the run. For example, a test failed, or a test binary did not build.
+- No test of the map executes the mutant.
+- The `-run` pattern is longer than 16 KiB.
 
-The flags are independent and compose:
+When the `go test` command is longer than 24 KiB, the mutant runs `./...` from the module root with the same `-run` pattern.
+[Integration mode](#integration-mode) ignores this flag.
 
-| flags | what runs for a mutant in P |
-|---|---|
-| neither | P's whole test suite |
-| `--test-selection` | P's covering tests |
-| `--cross-package` | whole suites of P and of every package that depends on P |
-| both | covering tests in P and in P's dependents |
+#### Test map cache
 
-`--test-selection` alone maps only the packages being mutated, and records each test against its
-own package's code. Adding `--cross-package` widens the map to the whole module, because a test
-that kills the mutant may be anywhere — which is what makes that combination the expensive one.
+Gremlins keeps the test map in the `gremlins/testmap` directory of the user cache directory, in one file for each module directory.
+A later run uses the map of a package again only when these items did not change:
+
+- The build ID of the test binary. The Go command calculates it from the source of the package and of all its dependencies.
+- The files in the module that the tests opened or examined, and the environment variables that the tests read.
+  Each test binary records these inputs in its test log, as for the cache of `go test`.
+
+Gremlins maps a package again on each run when its tests do not write a test log.
+
+[//]: # (@formatter:off)
+!!! warning
+    The cache does not see all inputs. It does not see a file outside the module, or a read in `TestMain` before `m.Run`.
+    It does not see a file or a variable that a child process of a test reads.
+    It also does not see state outside the computer, such as a database, a clock, or the network.
+    A test whose coverage depends on these inputs can keep an old map. To make a new map, remove the cache directory.
+
+[//]: # (@formatter:on)
 
 ### Threshold efficacy
 

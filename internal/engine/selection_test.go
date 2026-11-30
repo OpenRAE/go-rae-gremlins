@@ -18,12 +18,14 @@ package engine_test
 
 import (
 	"context"
-	"go/token"
+	"fmt"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/fstest"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -35,294 +37,365 @@ import (
 	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
-// wantTimeout is the -timeout go is given: the mutant's own bound plus the two
-// seconds that keep go's timeout from firing before Gremlins' own.
-var wantTimeout = (2*time.Second + expectedTimeout*engine.DefaultTimeoutCoefficient).String()
+const (
+	vmPkg   = "example.com/vm"
+	rootPkg = "example.com"
+	// subDir is a calling directory below the module root.
+	subDir = "sub"
+	// discoveryFile is the file name of discoverySource.
+	discoveryFile = "p.go"
+)
 
-type selectorStub struct {
-	tests  []coverage.TestID
-	mapped map[string]bool
-}
+// selectorStub stands in for the test map: it knows which packages are
+// mapped in full.
+type selectorStub map[string]bool
 
-func (s selectorStub) Mapped(pkg string) bool { return s.mapped[pkg] }
-
-func (s selectorStub) TestsFor(token.Position) []coverage.TestID { return s.tests }
-
-// commandsHolder records every command the executor issued, not only the last:
-// selection can turn one mutant into several runs, one per package.
-type commandsHolder struct {
-	m    sync.Mutex
-	args [][]string
-}
-
-func (h *commandsHolder) record(args []string) {
-	h.m.Lock()
-	defer h.m.Unlock()
-	h.args = append(h.args, args)
-}
-
-func (h *commandsHolder) commands() []string {
-	h.m.Lock()
-	defer h.m.Unlock()
-	cmds := make([]string, 0, len(h.args))
-	for _, a := range h.args {
-		cmds = append(cmds, "go "+strings.Join(a, " "))
-	}
-
-	return cmds
-}
-
-func recordingExec(h *commandsHolder) func(ctx context.Context, command string, args ...string) *exec.Cmd {
-	return func(ctx context.Context, command string, args ...string) *exec.Cmd {
-		h.record(args)
-
-		return fakeExecCommandSuccess(ctx, command, args...)
-	}
-}
-
-func runWithSelector(t *testing.T, sel engine.TestSelector, intMode bool) (*commandsHolder, mutator.Mutator) {
-	t.Helper()
-
-	return runWith(t, sel, intMode, false)
-}
-
-func runCrossPackage(t *testing.T, sel engine.TestSelector) (*commandsHolder, mutator.Mutator) {
-	t.Helper()
-
-	return runWith(t, sel, false, true)
-}
+func (s selectorStub) Mapped(pkg string) bool { return s[pkg] }
 
 // dependentsStub stands in for the import graph.
 type dependentsStub map[string][]string
 
 func (d dependentsStub) Dependents(pkg string) []string { return d[pkg] }
 
-func runWith(t *testing.T, sel engine.TestSelector, intMode, crossPkg bool) (*commandsHolder, mutator.Mutator) {
-	t.Helper()
+// runRecord is the go test command that one executor ran, with the value of
+// -timeout left out, and the directory that it ran in.
+type runRecord struct {
+	args string
+}
 
+type runRecorder struct {
+	runs []runRecord
+	cmds []*exec.Cmd
+	m    sync.Mutex
+}
+
+func (r *runRecorder) exec(ctx context.Context, command string, args ...string) *exec.Cmd {
+	r.m.Lock()
+	defer r.m.Unlock()
+	shown := make([]string, len(args))
+	copy(shown, args)
+	for i := range shown {
+		if shown[i] == "-timeout" && i+1 < len(shown) {
+			shown[i+1] = "T"
+		}
+	}
+	cmd := fakeExecCommandSuccess(ctx, command, args...)
+	r.runs = append(r.runs, runRecord{args: command + " " + strings.Join(shown, " ")})
+	r.cmds = append(r.cmds, cmd)
+
+	return cmd
+}
+
+// first returns the arguments and the directory of the first run. The
+// executor sets the directory after it makes the command.
+func (r *runRecorder) first() (string, string, int) {
+	r.m.Lock()
+	defer r.m.Unlock()
+	if len(r.runs) == 0 {
+		return "", "", 0
+	}
+
+	return r.runs[0].args, r.cmds[0].Dir, len(r.runs)
+}
+
+// selectionRun is one executor run of a mutant of vmPkg.
+type selectionRun struct {
+	sel        engine.TestSelector
+	dependents engine.DependentFinder
+	covering   []coverage.TestID
+	callingDir string
+	intMode    bool
+	crossKey   bool
+}
+
+// run runs the executor of a runnable mutant of vmPkg once and returns the
+// go test command, its directory, and the mutant.
+func (sr selectionRun) run(t *testing.T) (string, string, *mutantStub) {
+	t.Helper()
 	viperSet(map[string]any{
 		configuration.UnleashDryRunKey:       false,
-		configuration.UnleashIntegrationMode: intMode,
-		configuration.UnleashCrossPackageKey: crossPkg,
+		configuration.UnleashIntegrationMode: sr.intMode,
+		configuration.UnleashCrossPackageKey: sr.crossKey,
 	})
 	t.Cleanup(viperReset)
 
-	holder := &commandsHolder{}
-	mod := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "."}
-	opts := []engine.ExecutorDealerOption{engine.WithExecContext(recordingExec(holder))}
-	if sel != nil {
-		opts = append(opts, engine.WithTestSelection(sel))
+	rec := &runRecorder{}
+	callingDir := sr.callingDir
+	if callingDir == "" {
+		callingDir = "."
 	}
-	if crossPkg {
-		opts = append(opts, engine.WithDependents(dependentsStub{
-			"example.com/vm": {"example.com"},
-		}))
+	mod := gomodule.GoModule{Name: rootPkg, Root: ".", CallingDir: callingDir}
+	opts := []engine.ExecutorDealerOption{engine.WithExecContext(rec.exec)}
+	if sr.sel != nil {
+		opts = append(opts, engine.WithTestSelection(sr.sel))
 	}
-	mjd := engine.NewExecutorDealer(mod, newWdDealerStub(t), expectedTimeout, opts...)
-	mut := &mutantStub{
-		status:  mutator.Runnable,
-		mutType: mutator.ConditionalsBoundary,
-		pkg:     "example.com/vm",
+	if sr.dependents != nil {
+		opts = append(opts, engine.WithDependents(sr.dependents))
 	}
+	mjd := newExecutorDealer(t, mod, newWdDealerStub(t), expectedTimeout, opts...)
+	mut := &mutantStub{status: mutator.Runnable, mutType: mutator.ConditionalsBoundary, pkg: vmPkg, covering: sr.covering}
 
-	outCh := make(chan mutator.Mutator)
+	outCh := make(chan engine.ExecutorResult, 1)
 	wg := sync.WaitGroup{}
 	wg.Add(1)
-	executor := mjd.NewExecutor(mut, outCh, &wg)
-	go func() {
-		<-outCh
-		close(outCh)
-	}()
-	executor.Start(&workerpool.Worker{Name: "test", ID: 1})
-	wg.Wait()
+	res := startExecutor(t, mjd.NewExecutor(mut, outCh, &wg), &workerpool.Worker{Name: testWorkerName, ID: 1},
+		outCh, &wg, "selection executor")
+	if res.Err != nil {
+		t.Fatalf("executor result error = %v, want nil", res.Err)
+	}
+	args, dir, n := rec.first()
+	if n != 1 {
+		t.Fatalf("go test runs = %d, want 1", n)
+	}
 
-	return holder, mut
+	return args, dir, mut
 }
 
-func TestSelectionRunsOnlyTheTestsThatExecuteTheMutatedLine(t *testing.T) {
-	sel := selectorStub{
-		mapped: map[string]bool{"example.com/vm": true},
-		tests: []coverage.TestID{
-			{Pkg: "example.com/vm", Name: "TestSize"},
-			{Pkg: "example.com/vm", Name: "TestClamp"},
-		},
+func ids(pairs ...string) []coverage.TestID {
+	var out []coverage.TestID
+	for i := 0; i+1 < len(pairs); i += 2 {
+		out = append(out, coverage.TestID{Pkg: pairs[i], Name: pairs[i+1]})
 	}
 
-	holder, _ := runWithSelector(t, sel, false)
-
-	want := []string{"go test -timeout " + wantTimeout + " -failfast -run ^(TestSize|TestClamp)$ example.com/vm"}
-	if diff := cmp.Diff(want, holder.commands()); diff != "" {
-		t.Errorf("commands mismatch (-want +got):\n%s", diff)
-	}
+	return out
 }
 
-// The half of the feature package scoping cannot do: a test that lives
-// elsewhere but executes the mutated line is run, and a mutant it kills is no
-// longer reported as surviving.
-func TestSelectionRunsCoveringTestsFromOtherPackages(t *testing.T) {
-	sel := selectorStub{
-		mapped: map[string]bool{"example.com/vm": true, "example.com": true},
-		tests: []coverage.TestID{
-			{Pkg: "example.com", Name: "TestRangeDescending"},
-			{Pkg: "example.com/vm", Name: "TestSize"},
-		},
-	}
+const goTest = "go test -timeout T -failfast -vet=off"
 
-	holder, mut := runCrossPackage(t, sel)
+func TestFeatureSelectionRunsOnlyTheTestsThatExecuteTheMutant(t *testing.T) {
+	got, _, mut := selectionRun{
+		sel:      selectorStub{vmPkg: true},
+		covering: ids(vmPkg, "TestSize", vmPkg, "TestClamp"),
+	}.run(t)
 
-	// One invocation listing both packages, not one per package: the build is
-	// most of what a mutant costs, and `go test` builds them together.
-	want := []string{
-		"go test -timeout " + wantTimeout +
-			" -failfast -run ^(TestRangeDescending|TestSize)$ example.com example.com/vm",
+	want := goTest + " -count=1 -run ^(TestSize|TestClamp)$ " + vmPkg
+	if got != want {
+		t.Errorf("go test command = %q, want %q", got, want)
 	}
-	if diff := cmp.Diff(want, holder.commands()); diff != "" {
-		t.Errorf("commands mismatch (-want +got):\n%s", diff)
-	}
-
-	// A surviving mutant has to say what it survived, or the report repeats the
-	// mistake package scoping made: a verdict with no account of what produced it.
-	wantTests := []string{"example.com.TestRangeDescending", "example.com/vm.TestSize"}
+	wantTests := []string{vmPkg + ".TestSize", vmPkg + ".TestClamp"}
 	if diff := cmp.Diff(wantTests, mut.TestsRun()); diff != "" {
 		t.Errorf("TestsRun() mismatch (-want +got):\n%s", diff)
 	}
 }
 
-// A name shared by two packages appears once in the pattern. -run applies to
-// every package listed, so it runs in both regardless; repeating it would only
-// make the command longer.
-func TestSelectionNamesEachTestOnceAcrossPackages(t *testing.T) {
-	sel := selectorStub{
-		mapped: map[string]bool{"example.com/vm": true, "example.com": true},
-		tests: []coverage.TestID{
-			{Pkg: "example.com", Name: "TestSize"},
-			{Pkg: "example.com/vm", Name: "TestSize"},
-		},
-	}
+// TestFeatureSelectionKeepsToTheMutatedPackageByDefault checks that without
+// cross-package testing, a covering test of another package does not run.
+func TestFeatureSelectionKeepsToTheMutatedPackageByDefault(t *testing.T) {
+	got, _, _ := selectionRun{
+		sel:      selectorStub{vmPkg: true, rootPkg: true},
+		covering: ids(rootPkg, "TestRange", vmPkg, "TestSize"),
+	}.run(t)
 
-	holder, mut := runCrossPackage(t, sel)
+	want := goTest + " -count=1 -run ^(TestSize)$ " + vmPkg
+	if got != want {
+		t.Errorf("go test command = %q, want %q", got, want)
+	}
+}
 
-	want := []string{
-		"go test -timeout " + wantTimeout + " -failfast -run ^(TestSize)$ example.com example.com/vm",
+// TestFeatureSelectionRunsCoveringTestsOfDependents checks one go test run for all
+// the selected packages, with a name once in the pattern, and -p 1 for the
+// memory limit of one mutant.
+func TestFeatureSelectionRunsCoveringTestsOfDependents(t *testing.T) {
+	got, _, mut := selectionRun{
+		sel:        selectorStub{vmPkg: true, rootPkg: true},
+		dependents: dependentsStub{vmPkg: {rootPkg}},
+		covering:   ids(rootPkg, "TestSize", rootPkg, "TestRange", vmPkg, "TestSize"),
+	}.run(t)
+
+	want := goTest + " -p 1 -count=1 -run ^(TestSize|TestRange)$ " + rootPkg + " " + vmPkg
+	if got != want {
+		t.Errorf("go test command = %q, want %q", got, want)
 	}
-	if diff := cmp.Diff(want, holder.commands()); diff != "" {
-		t.Errorf("commands mismatch (-want +got):\n%s", diff)
-	}
-	// The report still names both, because both were run against the mutant.
-	wantTests := []string{"example.com.TestSize", "example.com/vm.TestSize"}
+	wantTests := []string{rootPkg + ".TestSize", rootPkg + ".TestRange", vmPkg + ".TestSize"}
 	if diff := cmp.Diff(wantTests, mut.TestsRun()); diff != "" {
 		t.Errorf("TestsRun() mismatch (-want +got):\n%s", diff)
 	}
 }
 
-// By default a mutant is judged by its own package's covering tests only. Those
-// tests were going to be built and their fixture paid for anyway, so running a
-// subset of them cannot cost more than running all of them — which is what
-// makes selection safe to leave on.
-func TestSelectionKeepsToTheMutatedPackageByDefault(t *testing.T) {
-	sel := selectorStub{
-		mapped: map[string]bool{"example.com/vm": true, "example.com": true},
-		tests: []coverage.TestID{
-			{Pkg: "example.com", Name: "TestRangeDescending"},
-			{Pkg: "example.com/vm", Name: "TestSize"},
-		},
-	}
+func TestFeatureCrossPackageWithoutSelectionRunsTheWholeSuitesOfTheDependents(t *testing.T) {
+	got, _, mut := selectionRun{dependents: dependentsStub{vmPkg: {rootPkg}}}.run(t)
 
-	holder, mut := runWithSelector(t, sel, false)
-
-	want := []string{
-		"go test -timeout " + wantTimeout + " -failfast -run ^(TestSize)$ example.com/vm",
+	want := goTest + " -p 1 -count=1 " + vmPkg + " " + rootPkg
+	if got != want {
+		t.Errorf("go test command = %q, want %q", got, want)
 	}
-	if diff := cmp.Diff(want, holder.commands()); diff != "" {
-		t.Errorf("commands mismatch (-want +got):\n%s", diff)
-	}
-	if diff := cmp.Diff([]string{"example.com/vm.TestSize"}, mut.TestsRun()); diff != "" {
-		t.Errorf("TestsRun() mismatch (-want +got):\n%s", diff)
+	if len(mut.TestsRun()) != 0 {
+		t.Errorf("TestsRun() = %v, want none for whole suites", mut.TestsRun())
 	}
 }
 
-// With no covering test in the mutated package there is nothing to narrow to,
-// and reaching into other packages is not this mode's job.
-func TestSelectionFallsBackWhenOnlyOtherPackagesCover(t *testing.T) {
-	sel := selectorStub{
-		mapped: map[string]bool{"example.com/vm": true, "example.com": true},
-		tests:  []coverage.TestID{{Pkg: "example.com", Name: "TestRangeDescending"}},
+// TestFeatureSelectionFallsBackToTheWholeSuites checks each case where selection
+// cannot be sure. Each one runs the whole suites of the packages. The
+// unmapped dependent case is the regression of issue #249: the tests of a
+// dependent that is not mapped were skipped, and a mutant that only they kill
+// was LIVED.
+func TestFeatureSelectionFallsBackToTheWholeSuites(t *testing.T) {
+	longNames := make([]string, 0, 2000)
+	for i := range 2000 {
+		longNames = append(longNames, vmPkg, fmt.Sprintf("TestWithAVeryLongNameNumber%04d", i))
 	}
-
-	holder, mut := runWithSelector(t, sel, false)
-
-	want := []string{"go test -timeout " + wantTimeout + " -failfast example.com/vm"}
-	if diff := cmp.Diff(want, holder.commands()); diff != "" {
-		t.Errorf("commands mismatch (-want +got):\n%s", diff)
-	}
-	if got := mut.TestsRun(); len(got) != 0 {
-		t.Errorf("want no recorded tests when the whole suite ran, got %v", got)
-	}
-}
-
-// --cross-package on its own needs no coverage map at all: which packages a
-// mutation could break is a question about imports, so it runs their whole
-// suites and asks nothing about which tests reach the line.
-func TestCrossPackageWithoutSelectionRunsWholeSuitesOfTheDependents(t *testing.T) {
-	holder, mut := runCrossPackage(t, nil)
-
-	want := []string{
-		"go test -timeout " + wantTimeout + " -failfast example.com/vm example.com",
-	}
-	if diff := cmp.Diff(want, holder.commands()); diff != "" {
-		t.Errorf("commands mismatch (-want +got):\n%s", diff)
-	}
-	if got := mut.TestsRun(); len(got) != 0 {
-		t.Errorf("want no recorded tests when whole suites ran, got %v", got)
-	}
-}
-
-func TestSelectionFallsBackToTheWholeSuite(t *testing.T) {
-	wholeSuite := []string{"go test -timeout " + wantTimeout + " -failfast example.com/vm"}
-
 	testCases := map[string]struct {
-		sel     engine.TestSelector
-		intMode bool
+		run  selectionRun
+		want string
 	}{
-		"without a selector at all": {
-			sel: nil,
+		"the mutated package is not mapped": {
+			run:  selectionRun{sel: selectorStub{}, covering: ids(vmPkg, "TestSize")},
+			want: goTest + " -count=1 " + vmPkg,
 		},
-		// What is missing from the map is exactly what selection would skip, so
-		// an unmapped package must run everything it has.
-		"when the mutated package could not be mapped": {
-			sel: selectorStub{
-				mapped: map[string]bool{"example.com": true},
-				tests:  []coverage.TestID{{Pkg: "example.com", Name: "TestRange"}},
+		"a dependent package is not mapped": {
+			run: selectionRun{
+				sel:        selectorStub{vmPkg: true},
+				dependents: dependentsStub{vmPkg: {rootPkg}},
+				covering:   ids(vmPkg, "TestSize"),
 			},
+			want: goTest + " -p 1 -count=1 " + vmPkg + " " + rootPkg,
 		},
-		// A covered mutant with no covering test means the map is incomplete,
-		// not that no test exercises the line.
-		"when the map names no test for a covered mutant": {
-			sel: selectorStub{mapped: map[string]bool{"example.com/vm": true}},
+		"no covering test": {
+			run:  selectionRun{sel: selectorStub{vmPkg: true}},
+			want: goTest + " -count=1 " + vmPkg,
 		},
-		"in integration mode, where the run is the whole module anyway": {
-			sel: selectorStub{
-				mapped: map[string]bool{"example.com/vm": true},
-				tests:  []coverage.TestID{{Pkg: "example.com/vm", Name: "TestSize"}},
-			},
-			intMode: true,
+		"only another package covers it": {
+			run:  selectionRun{sel: selectorStub{vmPkg: true, rootPkg: true}, covering: ids(rootPkg, "TestRange")},
+			want: goTest + " -count=1 " + vmPkg,
+		},
+		"the pattern is too long for one argument": {
+			run:  selectionRun{sel: selectorStub{vmPkg: true}, covering: ids(longNames...)},
+			want: goTest + " -count=1 " + vmPkg,
+		},
+		"integration mode": {
+			run:  selectionRun{sel: selectorStub{vmPkg: true}, covering: ids(vmPkg, "TestSize"), intMode: true},
+			want: goTest + " -p 1 ./...",
 		},
 	}
-
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			holder, mut := runWithSelector(t, tc.sel, tc.intMode)
-
-			want := wholeSuite
-			if tc.intMode {
-				want = []string{"go test -timeout " + wantTimeout + " -failfast ./..."}
+			got, _, mut := tc.run.run(t)
+			if got != tc.want {
+				t.Errorf("go test command = %q, want %q", got, tc.want)
 			}
-			if diff := cmp.Diff(want, holder.commands()); diff != "" {
-				t.Errorf("commands mismatch (-want +got):\n%s", diff)
-			}
-			if got := mut.TestsRun(); len(got) != 0 {
-				t.Errorf("want no recorded tests when the whole suite ran, got %v", got)
+			if len(mut.TestsRun()) != 0 {
+				t.Errorf("TestsRun() = %v, want none for whole suites", mut.TestsRun())
 			}
 		})
+	}
+}
+
+// TestFeatureSelectionRunsTheModuleWhenThePackageListIsTooLong checks that
+// a command line longer than the platform limit runs ./... from the module
+// root with the same tests (issue #249).
+func TestFeatureSelectionRunsTheModuleWhenThePackageListIsTooLong(t *testing.T) {
+	var many []string
+	for i := range 1000 {
+		many = append(many, fmt.Sprintf("example.com/a/rather/long/package/path/number%04d", i))
+	}
+	got, dir, mut := selectionRun{dependents: dependentsStub{vmPkg: many}, callingDir: subDir}.run(t)
+
+	want := goTest + " -p 1 -count=1 ./..."
+	if got != want {
+		t.Errorf("go test command = %q, want %q", got, want)
+	}
+	// The mutant works in the calling directory "sub" of the module copy.
+	if wantDir := filepath.Dir(mut.Workdir()); dir != wantDir {
+		t.Errorf("go test command Dir = %q, want the module root of the copy %q", dir, wantDir)
+	}
+}
+
+// TestFeatureCrossPackageSettingWithoutDependentsDoesNotPanic checks that
+// the cross-package setting alone does not make the executor read a nil
+// dependency graph (issue #249). The option, not the setting, turns on
+// cross-package testing.
+func TestFeatureCrossPackageSettingWithoutDependentsDoesNotPanic(t *testing.T) {
+	got, _, _ := selectionRun{crossKey: true}.run(t)
+
+	want := goTest + " -count=1 " + vmPkg
+	if got != want {
+		t.Errorf("go test command = %q, want %q", got, want)
+	}
+}
+
+// discoverySource has an extreme mutant site, an if condition, and a switch
+// case expression. The coverage profile has no block for the func keyword or
+// for a case expression.
+const discoverySource = `package p
+
+func clamp(a int) int {
+	if a > 10 {
+		return 10
+	}
+	return a
+}
+
+func kind(a int) string {
+	switch {
+	case a < 0:
+		return "neg"
+	}
+	return "pos"
+}
+`
+
+// testProfilesStub is a test map with fixed profiles.
+type testProfilesStub map[coverage.TestID]coverage.Profile
+
+func (s testProfilesStub) Tests() []coverage.TestID {
+	keys := make([]coverage.TestID, 0, len(s))
+	for k := range s {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b coverage.TestID) int { return strings.Compare(a.String(), b.String()) })
+
+	return keys
+}
+
+func (s testProfilesStub) Profile(id coverage.TestID) coverage.Profile { return s[id] }
+
+// TestFeatureDiscoveryGivesTheCoveringTests checks that each runnable mutant
+// gets the tests whose profile alone makes it runnable (issue #249). The
+// extreme mutants are at the func keyword, and the case expression has no
+// block, so a lookup of the mutant position finds no test. The covering tests
+// use the coverage position of the mutant status instead.
+func TestFeatureDiscoveryGivesTheCoveringTests(t *testing.T) {
+	clampTest := coverage.TestID{Pkg: rootPkg, Name: "TestClamp"}
+	kindTest := coverage.TestID{Pkg: "example.com/other", Name: "TestKind"}
+	idleTest := coverage.TestID{Pkg: rootPkg, Name: "TestIdle"}
+	tests := testProfilesStub{
+		clampTest: {discoveryFile: {{StartLine: 4, StartCol: 2, EndLine: 4, EndCol: 12}, {StartLine: 4, StartCol: 12, EndLine: 6, EndCol: 3}}},
+		// The body of the case clause ran, so its case expression ran.
+		kindTest: {discoveryFile: {{StartLine: 11, StartCol: 2, EndLine: 11, EndCol: 10}, {StartLine: 12, StartCol: 13, EndLine: 13, EndCol: 15}}},
+		// A test that ran other code of the package covers no mutant here.
+		idleTest: {"q.go": {{StartLine: 3, StartCol: 1, EndLine: 3, EndCol: 9}}},
+	}
+	var union []coverage.Profile
+	for _, id := range tests.Tests() {
+		union = append(union, tests[id])
+	}
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	defer viperReset()
+	mod := gomodule.GoModule{Name: rootPkg, Root: ".", CallingDir: "."}
+	sys := fstest.MapFS{discoveryFile: {Data: []byte(discoverySource)}}
+	codeData := engine.CodeData{Cov: coverage.Merge(union...), Tests: tests}
+	res := runEngine(t, engine.New(mod, codeData, newJobDealerStub(t), engine.WithDirFs(sys)))
+
+	got := make(map[string][]coverage.TestID)
+	for _, m := range res.Mutants {
+		if m.Status() != mutator.Runnable {
+			t.Errorf("mutant %s at %v status = %s, want RUNNABLE", m.Type(), m.Position(), m.Status())
+
+			continue
+		}
+		cm, ok := m.(interface{ CoveringTests() []coverage.TestID })
+		if !ok {
+			t.Fatalf("mutant %T has no CoveringTests method", m)
+		}
+		got[fmt.Sprintf("%d:%d", m.Position().Line, m.Position().Column)] = cm.CoveringTests()
+	}
+	want := map[string][]coverage.TestID{
+		"3:1":  {clampTest},
+		"4:7":  {clampTest},
+		"10:1": {kindTest},
+		"12:9": {kindTest},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("covering tests by mutant position mismatch (-want +got):\n%s", diff)
 	}
 }

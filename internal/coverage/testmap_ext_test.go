@@ -18,8 +18,10 @@ package coverage_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +43,14 @@ const (
 	uncoveredLine = 20
 )
 
+// The fixture file and the names of its tests.
+const (
+	vmFile          = "vm/vm.go"
+	rangeDescending = "TestRangeDescending"
+	rangeAscending  = "TestRangeAscending"
+	sizeAscending   = "TestSizeAscending"
+)
+
 // pkgDirsEnv carries the fixture's package directories to the helper process,
 // which has to name them in the `go list` output it fakes. The directories have
 // to exist: the builder runs each test binary in its package's directory, the
@@ -55,6 +65,10 @@ const buildIDsEnv = "GREMLINS_TEST_BUILD_IDS"
 // commands were actually issued — the only way to tell a cache hit from a
 // rebuild that produced the same answer.
 const invocationLogEnv = "GREMLINS_TEST_INVOCATION_LOG"
+
+// testLogEnv gives the records that the fake test binary writes to its test
+// log, separated by ";". The value "none" writes no test log.
+const testLogEnv = "GREMLINS_TEST_LOG_RECORDS"
 
 func fixtureRoot(t *testing.T) string {
 	t.Helper()
@@ -76,13 +90,13 @@ func buildMap(t *testing.T, helper string) *coverage.TestMap {
 	t.Cleanup(log.Reset)
 
 	root := fixtureRoot(t)
-	mod := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "."}
+	mod := gomodule.GoModule{Name: exampleModule, Root: ".", CallingDir: "."}
 	// Every test gets its own cache directory: the real one belongs to whoever
 	// is running the suite, and a shared one would let one test answer another.
-	cov := coverage.NewWithCmd(fakeGoCommand(helper, root), t.TempDir(), mod,
+	cov := coverage.NewWithCmd(fakeGoCommand(helper, root), t.TempDir(), t.TempDir(), mod,
 		coverage.WithTestMapCacheDir(t.TempDir()))
 
-	tm, err := cov.BuildTestMap()
+	tm, err := cov.BuildTestMap(context.Background())
 	if err != nil {
 		t.Fatalf("BuildTestMap() error: %v", err)
 	}
@@ -90,7 +104,7 @@ func buildMap(t *testing.T, helper string) *coverage.TestMap {
 	return tm
 }
 
-func TestBuildTestMap(t *testing.T) {
+func TestFeatureBuildTestMap(t *testing.T) {
 	tm := buildMap(t, "TestTestMapHelperProcess")
 
 	t.Run("maps every test of every package", func(t *testing.T) {
@@ -100,18 +114,18 @@ func TestBuildTestMap(t *testing.T) {
 	})
 
 	t.Run("finds the test in another package that executes the line", func(t *testing.T) {
-		pos := token.Position{Filename: "vm/vm.go", Line: clampedLine, Column: 3}
+		pos := token.Position{Filename: vmFile, Line: clampedLine, Column: 3}
 
-		want := []coverage.TestID{{Pkg: "example.com", Name: "TestRangeDescending"}}
-		if diff := cmp.Diff(want, tm.TestsFor(pos)); diff != "" {
-			t.Errorf("TestsFor() mismatch (-want +got):\n%s", diff)
+		want := []coverage.TestID{{Pkg: exampleModule, Name: rangeDescending}}
+		if diff := cmp.Diff(want, coveringTests(tm, pos)); diff != "" {
+			t.Errorf("covering tests of %v mismatch (-want +got):\n%s", pos, diff)
 		}
 	})
 
 	t.Run("does not select a test that never executes the line", func(t *testing.T) {
-		pos := token.Position{Filename: "vm/vm.go", Line: uncoveredLine, Column: 3}
+		pos := token.Position{Filename: vmFile, Line: uncoveredLine, Column: 3}
 
-		if got := tm.TestsFor(pos); len(got) != 0 {
+		if got := coveringTests(tm, pos); len(got) != 0 {
 			t.Errorf("want no tests, got %v", got)
 		}
 	})
@@ -119,16 +133,16 @@ func TestBuildTestMap(t *testing.T) {
 	t.Run("the union holds what any test executed, once", func(t *testing.T) {
 		union := tm.Union()
 
-		if !union.IsCovered(token.Position{Filename: "vm/vm.go", Line: clampedLine, Column: 3}) {
+		if !union.IsCovered(token.Position{Filename: vmFile, Line: clampedLine, Column: 3}) {
 			t.Error("expected the union to cover the line only one test executes")
 		}
-		if got := len(union["vm/vm.go"]); got != 2 {
+		if got := len(union[vmFile]); got != 2 {
 			t.Errorf("want the two distinct blocks of vm.go, got %d", got)
 		}
 	})
 
 	t.Run("a package whose tests all mapped can be selected from", func(t *testing.T) {
-		if !tm.Mapped("example.com") || !tm.Mapped("example.com/vm") {
+		if !tm.Mapped(exampleModule) || !tm.Mapped("example.com/vm") {
 			t.Error("expected both packages to be mapped")
 		}
 	})
@@ -148,13 +162,13 @@ func TestBuildTestMap(t *testing.T) {
 	})
 }
 
-func TestBuildTestMapLeavesAPackageUnmappedWhenATestCannotBeRun(t *testing.T) {
+func TestFeatureBuildTestMapLeavesAPackageUnmappedWhenATestCannotBeRun(t *testing.T) {
 	tm := buildMap(t, "TestTestMapHelperProcessFailingTest")
 
 	// Half a package is worse than none of it: what is missing from the map is
 	// exactly what selection would silently skip, so the package must fall back
 	// to its whole suite.
-	if tm.Mapped("example.com") {
+	if tm.Mapped(exampleModule) {
 		t.Error("expected the package holding the unrunnable test to be unmapped")
 	}
 	if !tm.Mapped("example.com/vm") {
@@ -165,10 +179,10 @@ func TestBuildTestMapLeavesAPackageUnmappedWhenATestCannotBeRun(t *testing.T) {
 	}
 }
 
-func TestBuildTestMapLeavesAPackageUnmappedWhenItsTestsCannotCompile(t *testing.T) {
+func TestFeatureBuildTestMapLeavesAPackageUnmappedWhenItsTestsCannotCompile(t *testing.T) {
 	tm := buildMap(t, "TestTestMapHelperProcessCompileFailure")
 
-	if tm.Mapped("example.com") {
+	if tm.Mapped(exampleModule) {
 		t.Error("expected the package whose tests do not compile to be unmapped")
 	}
 	if !tm.Mapped("example.com/vm") {
@@ -176,16 +190,16 @@ func TestBuildTestMapLeavesAPackageUnmappedWhenItsTestsCannotCompile(t *testing.
 	}
 }
 
-func TestBuildTestMapFailsWhenThePackagesCannotBeListed(t *testing.T) {
+func TestFeatureBuildTestMapFailsWhenThePackagesCannotBeListed(t *testing.T) {
 	log.Init(&bytes.Buffer{}, &bytes.Buffer{})
 	defer log.Reset()
 
-	mod := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "."}
+	mod := gomodule.GoModule{Name: exampleModule, Root: ".", CallingDir: "."}
 	cov := coverage.NewWithCmd(
-		fakeGoCommand("TestTestMapHelperProcessListFailure", fixtureRoot(t)), t.TempDir(), mod,
+		fakeGoCommand("TestTestMapHelperProcessListFailure", fixtureRoot(t)), t.TempDir(), t.TempDir(), mod,
 		coverage.WithTestMapCacheDir(t.TempDir()))
 
-	if _, err := cov.BuildTestMap(); err == nil {
+	if _, err := cov.BuildTestMap(context.Background()); err == nil {
 		t.Error("expected an error when the packages cannot be listed")
 	}
 }
@@ -203,16 +217,31 @@ const (
 		"example.com/vm/vm.go:4.29,6.15 2 1\n"
 )
 
-func fakeGoCommand(helper, pkgRoot string) func(command string, args ...string) *exec.Cmd {
-	return fakeGoCommandWith(helper, pkgRoot, "", "")
+// coveringTests returns the tests of tm whose profile covers pos, in the
+// order of tm.
+func coveringTests(tm *coverage.TestMap, pos token.Position) []coverage.TestID {
+	var ids []coverage.TestID
+	for _, id := range tm.Tests() {
+		if tm.Profile(id).IsCovered(pos) {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
 }
 
-func fakeGoCommandWith(helper, pkgRoot, buildIDs, logPath string) func(command string, args ...string) *exec.Cmd {
-	return func(command string, args ...string) *exec.Cmd {
+type fakeCommand = func(ctx context.Context, command string, args ...string) *exec.Cmd
+
+func fakeGoCommand(helper, pkgRoot string) fakeCommand {
+	return fakeGoCommandWith(helper, pkgRoot, "", "", "")
+}
+
+func fakeGoCommandWith(helper, pkgRoot, buildIDs, logPath, testLog string) fakeCommand {
+	return func(ctx context.Context, command string, args ...string) *exec.Cmd {
 		cs := []string{"-test.run=" + helper, "--", command}
 		cs = append(cs, args...)
 		// #nosec G204 G702 - We are in tests, we don't care
-		cmd := exec.Command(os.Args[0], cs...)
+		cmd := exec.CommandContext(ctx, os.Args[0], cs...)
 		cmd.Env = []string{
 			"GO_TEST_PROCESS=1",
 			// ThreadSanitizer sleeps for a second on the way out of every
@@ -227,6 +256,7 @@ func fakeGoCommandWith(helper, pkgRoot, buildIDs, logPath string) func(command s
 			pkgDirsEnv + "=" + pkgRoot,
 			buildIDsEnv + "=" + buildIDs,
 			invocationLogEnv + "=" + logPath,
+			testLogEnv + "=" + testLog,
 		}
 
 		return cmd
@@ -248,14 +278,14 @@ func TestTestMapHelperProcessFailingTest(t *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
-	respondAsGo(t, "TestRangeAscending", "")
+	respondAsGo(t, rangeAscending, "")
 }
 
 func TestTestMapHelperProcessCompileFailure(t *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
-	respondAsGo(t, "", "example.com")
+	respondAsGo(t, "", exampleModule)
 }
 
 func TestTestMapHelperProcessListFailure(t *testing.T) {
@@ -263,7 +293,7 @@ func TestTestMapHelperProcessListFailure(t *testing.T) {
 		return
 	}
 	if command(os.Args) == "go" && hasFlag(os.Args, "list") {
-		fmt.Fprintln(os.Stderr, "cannot load package")
+		say(os.Stderr, "cannot load package\n")
 		os.Exit(1) // skipcq: RVV-A0003
 	}
 	respondAsGo(t, "", "")
@@ -277,21 +307,21 @@ func respondAsGo(t *testing.T, failingTest, uncompilablePkg string) {
 	root := os.Getenv(pkgDirsEnv)
 
 	if cmd == "go" && hasFlag(os.Args, "tool") && hasFlag(os.Args, "buildid") {
-		fmt.Fprintln(os.Stdout, buildIDFor(os.Args[len(os.Args)-1]))
+		say(os.Stdout, buildIDFor(os.Args[len(os.Args)-1])+"\n")
 		os.Exit(0) // skipcq: RVV-A0003
 	}
 
 	if cmd == "go" && hasFlag(os.Args, "list") {
-		fmt.Fprintf(os.Stdout, "example.com\t%s\t2\t0\n", filepath.Join(root, "root"))
-		fmt.Fprintf(os.Stdout, "example.com/vm\t%s\t1\t0\n", filepath.Join(root, "vm"))
-		fmt.Fprintf(os.Stdout, "example.com/empty\t%s\t0\t0\n", filepath.Join(root, "empty"))
+		say(os.Stdout, fmt.Sprintf("example.com\t%s\t2\t0\n", filepath.Join(root, "root")))
+		say(os.Stdout, fmt.Sprintf("example.com/vm\t%s\t1\t0\n", filepath.Join(root, "vm")))
+		say(os.Stdout, fmt.Sprintf("example.com/empty\t%s\t0\t0\n", filepath.Join(root, "empty")))
 		os.Exit(0) // skipcq: RVV-A0003
 	}
 
 	if cmd == "go" && hasFlag(os.Args, "-c") {
 		out := flagValue(os.Args, "-o")
 		if uncompilablePkg != "" && strings.HasSuffix(out, binaryName(uncompilablePkg)) {
-			fmt.Fprintln(os.Stderr, "build failed")
+			say(os.Stderr, "build failed\n")
 			os.Exit(1) // skipcq: RVV-A0003
 		}
 		writeOrDie(out, "#!/bin/false\n")
@@ -300,9 +330,9 @@ func respondAsGo(t *testing.T, failingTest, uncompilablePkg string) {
 
 	if hasFlag(os.Args, "-test.list") {
 		if strings.HasSuffix(cmd, binaryName("example.com/vm")) {
-			fmt.Fprint(os.Stdout, "TestSizeAscending\nwarning: GOCOVERDIR not set, no coverage data emitted\n")
+			say(os.Stdout, "TestSizeAscending\nwarning: GOCOVERDIR not set, no coverage data emitted\n")
 		} else {
-			fmt.Fprint(os.Stdout, "TestRangeDescending\nTestRangeAscending\n")
+			say(os.Stdout, "TestRangeDescending\nTestRangeAscending\n")
 		}
 		os.Exit(0) // skipcq: RVV-A0003
 	}
@@ -310,21 +340,36 @@ func respondAsGo(t *testing.T, failingTest, uncompilablePkg string) {
 	run := strings.Trim(flagValue(os.Args, "-test.run"), "^$")
 	recordInvocation("run " + run)
 	if run == failingTest {
-		fmt.Fprintln(os.Stderr, "--- FAIL: "+run)
+		say(os.Stderr, "--- FAIL: "+run+"\n")
 		os.Exit(1) // skipcq: RVV-A0003
 	}
 	profiles := map[string]string{
-		"TestRangeDescending": profileRangeDescending,
-		"TestRangeAscending":  profileRangeAscending,
-		"TestSizeAscending":   profileSizeAscending,
+		rangeDescending: profileRangeDescending,
+		rangeAscending:  profileRangeAscending,
+		sizeAscending:   profileSizeAscending,
 	}
 	profile, ok := profiles[run]
 	if !ok {
-		fmt.Fprintln(os.Stderr, "unexpected -test.run "+run)
+		say(os.Stderr, "unexpected -test.run "+run+"\n")
 		os.Exit(1) // skipcq: RVV-A0003
 	}
 	writeOrDie(flagValue(os.Args, "-test.coverprofile"), profile)
+	writeTestLog(flagValue(os.Args, "-test.testlogfile"))
 	os.Exit(0) // skipcq: RVV-A0003
+}
+
+// writeTestLog writes the test log that the test asked for to path, as a
+// test binary does with -test.testlogfile.
+func writeTestLog(path string) {
+	records := os.Getenv(testLogEnv)
+	if path == "" || records == "none" {
+		return
+	}
+	content := "# test log\n"
+	if records != "" {
+		content += strings.ReplaceAll(records, ";", "\n") + "\n"
+	}
+	writeOrDie(path, content)
 }
 
 // buildIDFor reports the build ID the test chose for the package this binary
@@ -350,10 +395,20 @@ func recordInvocation(line string) {
 	// #nosec G304 G702 G703 - the path comes from the environment this test process was given
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return
+		os.Exit(3) // skipcq: RVV-A0003
 	}
-	defer func() { _ = f.Close() }()
-	fmt.Fprintln(f, line)
+	say(f, line+"\n")
+	if err := f.Close(); err != nil {
+		os.Exit(3) // skipcq: RVV-A0003
+	}
+}
+
+// say writes text to w for the fake command, and exits with code 3 when the
+// write fails, so a lost answer cannot pass for a command that wrote nothing.
+func say(w io.Writer, text string) {
+	if _, err := io.WriteString(w, text); err != nil {
+		os.Exit(3) // skipcq: RVV-A0003
+	}
 }
 
 // binaryName mirrors the name the builder gives a package's test binary.
@@ -364,7 +419,7 @@ func binaryName(importPath string) string {
 func writeOrDie(path, content string) {
 	// #nosec G306 G703 - the path comes from the arguments this test process gave itself
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		say(os.Stderr, err.Error()+"\n")
 		os.Exit(1) // skipcq: RVV-A0003
 	}
 }

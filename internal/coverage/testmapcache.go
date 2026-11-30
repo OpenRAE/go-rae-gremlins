@@ -17,52 +17,86 @@
 package coverage
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"github.com/OpenRAE/go-rae-gremlins/internal/process"
 )
 
 // cacheVersion is the shape of the cache file. A cache written by a different
 // version is discarded rather than migrated: it costs one rebuild, and the
 // alternative is reading a map whose meaning has changed.
-const cacheVersion = 1
+const cacheVersion = 2
 
-// cachedPackage is one package's mapping, and the build ID of the test binary
-// it was produced from.
+// cachedPackage is one package's mapping, the build ID of the test binary it
+// was produced from, and the inputs that its tests read with their hash.
 type cachedPackage struct {
-	BuildID string             `json:"build_id"`
-	Tests   map[string]Profile `json:"tests"`
+	Tests      map[string]Profile `json:"tests"`
+	BuildID    string             `json:"build_id"`
+	InputsHash string             `json:"inputs_hash"`
+	Inputs     testInputs         `json:"inputs"`
 }
 
 // mapCache is the on-disk test map.
 //
-// The key of a package is the build ID of its test binary, which Go computes
+// A package entry holds the build ID of its test binary, which Go computes
 // over the package's own source AND every dependency's, transitively. So an
-// unchanged build ID means nothing that the package's tests execute has
-// changed, and the coverage they produced cannot have changed either. Touching
-// a package three levels down invalidates every binary that links it, without
-// Gremlins doing any dependency analysis of its own.
+// unchanged build ID means that no code that the tests execute has changed.
 //
-// What the build ID cannot see is state outside the build: a test whose
-// coverage depends on a database, a clock, or the network can map differently
-// on two runs of the same binary. That is the same non-determinism the map has
-// without a cache, held for longer.
+// The build ID does not cover what a test reads when it runs: a file in
+// testdata, or an environment variable. The test log of each test run records
+// these inputs, as the go command records them for its own test cache, and the
+// entry holds the hash of their contents. An entry is reused only when both
+// the build ID and that hash are the same.
+//
+// What neither can see is state outside the module: a test whose coverage
+// depends on a database, a clock, or the network, a file outside the module,
+// or a file that only a subprocess of the test reads. That is the same
+// non-determinism the map has without a cache, held for longer.
 type mapCache struct {
-	Version  int                      `json:"version"`
-	Key      string                   `json:"key"`
 	Packages map[string]cachedPackage `json:"packages"`
+	Key      string                   `json:"key"`
+	Version  int                      `json:"version"`
+}
+
+func newMapCache(key string) *mapCache {
+	return &mapCache{Version: cacheVersion, Key: key, Packages: map[string]cachedPackage{}}
+}
+
+// reusable returns the entry of pkg when it was made from a binary with the
+// build ID id and from test inputs whose contents did not change. env gives
+// the environment of the test binaries of pkg.
+func (c *mapCache) reusable(pkg, id string, env func(string) (string, bool)) (cachedPackage, bool) {
+	if id == "" {
+		return cachedPackage{}, false
+	}
+	entry, ok := c.Packages[pkg]
+	if !ok || entry.BuildID != id || entry.InputsHash == "" {
+		return cachedPackage{}, false
+	}
+	sum, ok := entry.Inputs.hash(env)
+	if !ok || sum != entry.InputsHash {
+		return cachedPackage{}, false
+	}
+
+	return entry, true
 }
 
 // cacheKey covers what changes the meaning of every entry at once rather than
-// per package: how much of the module was mapped — a map built without
-// --cross-package records only each test's own package — and the build tags
-// that decide which files exist at all.
-func cacheKey(scope, buildTags string) string {
-	sum := sha256.Sum256([]byte(scope + "\x00" + buildTags))
+// per package: how much of the module was mapped, the build tags that decide
+// which files exist at all, the coverage packages, and whether the map covers
+// the code of other packages.
+func cacheKey(scope, buildTags, coverPkg string, crossPackage bool) string {
+	sum := sha256.Sum256([]byte(scope + "\x00" + buildTags + "\x00" + coverPkg + "\x00" + strconv.FormatBool(crossPackage)))
 
 	return hex.EncodeToString(sum[:])
 }
@@ -96,7 +130,7 @@ func (c *Coverage) cachePath() (string, error) {
 // exactly what happens without a cache at all. There is no failure here worth
 // stopping a run for.
 func loadCache(path, key string) *mapCache {
-	empty := &mapCache{Version: cacheVersion, Key: key, Packages: map[string]cachedPackage{}}
+	empty := newMapCache(key)
 
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the path is Gremlins' own cache directory
 	if err != nil {
@@ -129,15 +163,10 @@ func (c *mapCache) save(path string) error {
 	}
 	name := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-
-		return err
+		return errors.Join(err, tmp.Close(), os.Remove(name))
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-
-		return err
+		return errors.Join(err, os.Remove(name))
 	}
 
 	return os.Rename(name, path)
@@ -146,12 +175,15 @@ func (c *mapCache) save(path string) error {
 // buildID asks Go for the identity of a compiled binary. It is the hash Go
 // itself uses to decide whether a build is up to date, which is precisely the
 // question the cache needs answered.
-func (c *Coverage) buildID(binary string) (string, error) {
-	out, err := c.cmdContext("go", "tool", "buildid", binary).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%w\n%s", err, out)
+func (c *Coverage) buildID(ctx context.Context, binary string) (string, error) {
+	cmd := c.goCommand(ctx, "tool", "buildid", binary)
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	if err := process.Run(cmd); err != nil {
+		return "", fmt.Errorf("%w\n%s", err, stderr.String())
 	}
-	id := strings.TrimSpace(string(out))
+	id := strings.TrimSpace(out.String())
 	if id == "" {
 		return "", fmt.Errorf("go tool buildid returned nothing for %s", binary)
 	}

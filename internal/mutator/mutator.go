@@ -217,4 +217,12 @@ type Mutator interface {
 	// EquivalentReason returns the review reason of the annotation that marks
 	// the Mutator as equivalent, or an empty string when no annotation marks it.
 	EquivalentReason() string
+
+	// TestsRun returns the tests that ran against the Mutator, in the
+	// "package.TestName" form. It is empty when the whole test suites of the
+	// tested packages ran.
+	TestsRun() []string
+
+	// SetTestsRun records the tests that ran against the Mutator.
+	SetTestsRun(tests []string)
 }
