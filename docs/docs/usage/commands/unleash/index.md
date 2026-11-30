@@ -592,6 +592,27 @@ A very large margin gives the fallback timeout to every test run.
 gremlins unleash --timeout-safety-margin=3
 ```
 
+### Minimum timeout
+
+:material-flag: `--timeout-min` · :material-sign-direction: Default: empty (no minimum)
+
+The shortest timeout of each test run.
+Write it as a Go duration with a unit, for example `30s` or `1m30s`.
+An empty value or `0` sets no minimum. A negative value or a number without a unit is not valid.
+
+The minimum applies to the fallback timeout and to the adaptive timeout.
+It also applies in [integration mode](#integration-mode).
+If the fallback or the adaptive timeout is shorter than the minimum, the test run uses the minimum.
+
+The fallback and the adaptive timeouts come from test runs that pass.
+A mutant can make a test wait, for example for a deadline or a timer, that a passing test run does not have.
+In a fast package, such a mutant can show `TIMED OUT` although it does not hang.
+Set a minimum that is longer than the longest such wait in your tests.
+
+```shell
+gremlins unleash --timeout-min=30s
+```
+
 ### Memory budget
 
 :material-flag: `--memory-budget` · :material-sign-direction: Default: empty (uses the smaller of `1G` and half of the available memory)

@@ -42,6 +42,12 @@ This timeout is the longest passing test run of the package multiplied by the ti
 The default margin is 2. A larger coefficient does not increase the adaptive timeout.
 If too many mutants are `TIMED OUT`, increase the margin or decrease the number of workers.
 
+## Minimum timeout
+
+The minimum timeout (`--timeout-min`) is the shortest timeout of each test run.
+It applies to the fallback timeout and to the adaptive timeout.
+If the mutants of a fast package are `TIMED OUT` but do not hang, set a minimum such as `30s`.
+
 ## Integration mode
 
 Integration mode runs the tests of all the packages for each mutant, so it uses more CPU.

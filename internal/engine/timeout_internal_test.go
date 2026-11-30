@@ -49,7 +49,7 @@ func TestFeatureTimeoutPlanFallback(t *testing.T) {
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			plan := newTimeoutPlan(tc.baseline, tc.coefficient, 0, true)
+			plan := newTimeoutPlan(tc.baseline, 0, tc.coefficient, 0, true)
 
 			if got := plan.timeout(fastPkg); got != tc.want {
 				t.Errorf("timeout() with no sample = %s, want the fallback %s", got, tc.want)
@@ -94,7 +94,7 @@ func TestFeatureTimeoutPlanAdaptsToSamples(t *testing.T) {
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			plan := newTimeoutPlan(10*time.Second, 5, tc.margin, true)
+			plan := newTimeoutPlan(10*time.Second, 0, 5, tc.margin, true)
 			for _, s := range tc.samples {
 				plan.record(fastPkg, s)
 			}
@@ -106,8 +106,51 @@ func TestFeatureTimeoutPlanAdaptsToSamples(t *testing.T) {
 	}
 }
 
+func TestFeatureTimeoutPlanMinimum(t *testing.T) {
+	testCases := map[string]struct {
+		samples  []time.Duration
+		minimum  time.Duration
+		want     time.Duration
+		adaptive bool
+	}{
+		"zero sets no minimum": {
+			adaptive: true, want: 50 * time.Second,
+		},
+		"a minimum above the fallback raises it": {
+			minimum: 90 * time.Second, adaptive: true, want: 90 * time.Second,
+		},
+		"a minimum below the fallback changes nothing": {
+			minimum: time.Second, adaptive: true, want: 50 * time.Second,
+		},
+		"a minimum above the adaptive timeout raises it": {
+			samples: []time.Duration{2 * time.Second}, minimum: 30 * time.Second, adaptive: true, want: 30 * time.Second,
+		},
+		"a minimum below the adaptive timeout changes nothing": {
+			samples: []time.Duration{2 * time.Second}, minimum: 3 * time.Second, adaptive: true, want: 4 * time.Second,
+		},
+		"a minimum above the fallback raises it when not adaptive": {
+			samples: []time.Duration{2 * time.Second}, minimum: 90 * time.Second, want: 90 * time.Second,
+		},
+		"a minimum overflow saturates": {
+			minimum: time.Duration(math.MaxInt64), adaptive: true, want: maxTimeout,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			plan := newTimeoutPlan(10*time.Second, tc.minimum, 5, 2, tc.adaptive)
+			for _, s := range tc.samples {
+				plan.record(fastPkg, s)
+			}
+
+			if got := plan.timeout(fastPkg); got != tc.want {
+				t.Errorf("timeout() with minimum %s after samples %v = %s, want %s", tc.minimum, tc.samples, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFeatureTimeoutPlanIsolatesPackages(t *testing.T) {
-	plan := newTimeoutPlan(10*time.Second, 5, 2, true)
+	plan := newTimeoutPlan(10*time.Second, 0, 5, 2, true)
 
 	plan.record(fastPkg, 2*time.Second)
 
@@ -120,7 +163,7 @@ func TestFeatureTimeoutPlanIsolatesPackages(t *testing.T) {
 }
 
 func TestFeatureTimeoutPlanNotAdaptive(t *testing.T) {
-	plan := newTimeoutPlan(10*time.Second, 5, 2, false)
+	plan := newTimeoutPlan(10*time.Second, 0, 5, 2, false)
 
 	plan.record(fastPkg, 2*time.Second)
 
@@ -132,19 +175,30 @@ func TestFeatureTimeoutPlanNotAdaptive(t *testing.T) {
 func TestFeatureTimeoutPlanString(t *testing.T) {
 	testCases := map[string]struct {
 		want     string
+		minimum  time.Duration
 		adaptive bool
 	}{
 		"adaptive": {
 			adaptive: true,
 			want:     "Timeout of each test run: 50s, or 3 times the longest passing run of its package, if shorter",
 		},
+		"adaptive with a minimum": {
+			adaptive: true,
+			minimum:  20 * time.Second,
+			want: "Timeout of each test run: 50s, or 3 times the longest passing run of its package, if shorter, " +
+				"but at least 20s",
+		},
 		"not adaptive": {
 			want: "Timeout of each test run: 50s",
+		},
+		"not adaptive with a minimum above the fallback": {
+			minimum: time.Minute,
+			want:    "Timeout of each test run: 1m0s",
 		},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			plan := newTimeoutPlan(10*time.Second, 5, 3, tc.adaptive)
+			plan := newTimeoutPlan(10*time.Second, tc.minimum, 5, 3, tc.adaptive)
 
 			if got := plan.String(); got != tc.want {
 				t.Errorf("String() = %q, want %q", got, tc.want)
@@ -156,7 +210,7 @@ func TestFeatureTimeoutPlanString(t *testing.T) {
 // TestFeatureTimeoutPlanConcurrentUse runs record and timeout from many
 // goroutines. The race detector reports unsynchronized access.
 func TestFeatureTimeoutPlanConcurrentUse(t *testing.T) {
-	plan := newTimeoutPlan(10*time.Second, 5, 2, true)
+	plan := newTimeoutPlan(10*time.Second, 0, 5, 2, true)
 	var wg sync.WaitGroup
 	for i := range 16 {
 		wg.Go(func() {

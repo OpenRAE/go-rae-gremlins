@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "issue": 247,
+  "summary": "Add a minimum timeout for each mutant test run. The new --timeout-min flag and unleash.timeout-min key take a Go duration string such as 30s. An empty value or 0 sets no minimum. configuration.Validate rejects a value that time.ParseDuration does not accept, a negative value, and a bare number such as 30, which has no unit. The engine timeout plan applies the minimum after it selects the fallback or the adaptive timeout, so no test run gets a shorter timeout. This includes integration mode. The minimum saturates at the existing largest timeout, so the go test -timeout addition does not overflow. The run log states the minimum when it is set. The flag is a string, as memory-budget is, so the flag helper and Get need no new type. New compatible contract additions: the flag, the key, and its JSON schema entry. No import, dependency, report field, or exit code changes.",
+  "changes": [
+    {
+      "package": "cmd"
+    },
+    {
+      "package": "internal/configuration"
+    },
+    {
+      "package": "internal/engine"
+    }
+  ],
+  "contracts": [
+    "cli",
+    "configuration",
+    "schema"
+  ],
+  "trust_boundaries": "No modeled trust boundary changes. The engine reads one more configuration value that Viper already reads. It reads no new input, uses no network, and adds no destination. The trust_changes entries restate the existing boundaries.",
+  "conflicts": [],
+  "policies": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  },
+  "contract_changes": {
+    "cli": "compatible",
+    "configuration": "compatible",
+    "schema": "compatible"
+  }
+}

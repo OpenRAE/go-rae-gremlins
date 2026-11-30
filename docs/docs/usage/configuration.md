@@ -69,11 +69,12 @@ unleash:
   test-cpu: 0 #(2)
   timeout-coefficient: 0 #(3)
   timeout-safety-margin: 0 #(4)
+  timeout-min: "" #(5)
   memory-budget: ""
-  threshold: #(5)
+  threshold: #(6)
     efficacy: 0
     mutant-coverage: 0
-  exclude-files: [] #(6)
+  exclude-files: [] #(7)
 
 mutants:
   arithmetic-base:
@@ -111,8 +112,9 @@ mutants:
 2. `0` does not set the CPUs of each test run. A negative value is not valid.
 3. `0` uses the default coefficient of `5`. A negative value is not valid.
 4. `0` uses the default safety margin of `2`. A negative value is not valid.
-5. `0` disables a threshold. A threshold must be from `0` to `100`.
-6. An empty list excludes only the test files.
+5. An empty value or `0` sets no minimum. Other values must have a unit, for example `30s`. A negative value is not valid.
+6. `0` disables a threshold. A threshold must be from `0` to `100`.
+7. An empty list excludes only the test files.
 
 For the meaning of each key, see the flag with the same name in the [unleash reference](commands/unleash/index.md#flags).
 The `threshold` keys are the `--threshold-efficacy` and `--threshold-mcover` flags.

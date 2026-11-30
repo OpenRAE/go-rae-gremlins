@@ -142,6 +142,16 @@
             3
           ]
         },
+        "timeout-min": {
+          "title": "Minimum timeout",
+          "description": "The shortest timeout of each test run, as a Go duration such as 30s or 1m30s. The minimum applies to the fallback timeout and to the adaptive timeout. An empty value or 0 sets no minimum",
+          "type": "string",
+          "default": "",
+          "pattern": "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+)?$",
+          "examples": [
+            "30s"
+          ]
+        },
         "memory-budget": {
           "title": "Memory budget",
           "description": "The memory that all the mutant test runs can use together, as a positive byte count with an optional K, M, G, or T binary unit. An empty value uses the smaller of 1G and half of the available memory",
