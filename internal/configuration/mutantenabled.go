@@ -17,7 +17,7 @@
 package configuration
 
 import (
-	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
 var mutationEnabled = map[mutator.Type]bool{
@@ -32,6 +32,9 @@ var mutationEnabled = map[mutator.Type]bool{
 	mutator.InvertLoopCtrl:           false,
 	mutator.InvertNegatives:          true,
 	mutator.RemoveSelfAssignments:    false,
+	mutator.ExtremeVoid:              false,
+	mutator.ExtremeZero:              false,
+	mutator.ExtremeConstant:          false,
 }
 
 // IsDefaultEnabled returns the default enabled/disabled state of the mutation.

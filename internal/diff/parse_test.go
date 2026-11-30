@@ -1,3 +1,19 @@
+/*
+ * Copyright 2023 The Gremlins Authors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
 package diff
 
 import (
@@ -5,79 +21,105 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/spf13/viper"
-
-	"github.com/go-gremlins/gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
 )
 
+const testDir = "module/dir"
+
 func TestNewWithCmd(t *testing.T) {
-	t.Run("must return nil on empty flag", func(t *testing.T) {
-		m := &mock{}
+	t.Run("must return nil on empty flag", testNewWithCmdEmptyRef)
+	t.Run("must return error", testNewWithCmdGitFailure)
+	t.Run("must return diff error", testNewWithCmdInvalidDiff)
+	t.Run("must return changes", testNewWithCmdChanges)
+}
 
-		d, err := NewWithCmd(m.call)
+func testNewWithCmdEmptyRef(t *testing.T) {
+	setDiffRef(t, "")
 
-		if d != nil && err != nil {
-			t.Fatal("incorrect result")
-		}
-	})
+	m := &mock{}
 
-	t.Run("must return error", func(t *testing.T) {
-		viper.Set(configuration.UnleashDiffRef, "test")
+	d, err := NewWithCmd(testDir, m.call)
 
-		m := &mock{
-			outputErr: errors.New("test"),
-		}
+	if err != nil {
+		t.Errorf("NewWithCmd() with empty diff ref error = %v, want nil", err)
+	}
+	if d != nil {
+		t.Errorf("NewWithCmd() with empty diff ref = %#v, want nil Diff", d)
+	}
+	if m.calls != 0 {
+		t.Errorf("NewWithCmd() with empty diff ref made %d git calls, want 0", m.calls)
+	}
+}
 
-		_, err := NewWithCmd(m.call)
-		if err == nil {
-			t.Error("must return error")
-		}
+func testNewWithCmdGitFailure(t *testing.T) {
+	setDiffRef(t, "test")
 
-		if m.calls != 1 {
-			t.Fatal("cmd not called")
-		}
+	m := &mock{
+		outputErr: errors.New("test"),
+	}
 
-		expectedArgs := []string{"diff", "--merge-base", "test"}
+	_, err := NewWithCmd(testDir, m.call)
+	if err == nil {
+		t.Error("NewWithCmd() with a failing git command error = nil, want an error")
+	}
 
-		if m.callName != "git" || !reflect.DeepEqual(m.callArgs, expectedArgs) {
-			t.Log("name", m.callName)
-			t.Log("args", m.callArgs)
-			t.Error("cmd not called properly")
-		}
-	})
+	if m.calls != 1 {
+		t.Fatalf("NewWithCmd() made %d git calls, want 1", m.calls)
+	}
 
-	t.Run("must return diff error", func(t *testing.T) {
-		viper.Set(configuration.UnleashDiffRef, "test")
+	expectedArgs := []string{
+		"-C", testDir, "diff",
+		"--relative", "--no-color", "--no-ext-diff", "--no-textconv",
+		"--src-prefix=a/", "--dst-prefix=b/",
+		"--merge-base", "--end-of-options", "test", "--",
+	}
 
-		m := &mock{
-			output: []byte(testErrDiff),
-		}
+	if m.callName != "git" || !reflect.DeepEqual(m.callArgs, expectedArgs) {
+		t.Errorf("NewWithCmd() ran %q %q, want %q %q", m.callName, m.callArgs, "git", expectedArgs)
+	}
+}
 
-		_, err := NewWithCmd(m.call)
-		if err == nil {
-			t.Error("must return error")
-		}
-	})
+func testNewWithCmdInvalidDiff(t *testing.T) {
+	setDiffRef(t, "test")
 
-	t.Run("must return changes", func(t *testing.T) {
-		viper.Set(configuration.UnleashDiffRef, "test")
+	m := &mock{
+		output: []byte(testErrDiff),
+	}
 
-		m := &mock{
-			output: []byte(testDiff),
-		}
+	_, err := NewWithCmd(testDir, m.call)
+	if err == nil {
+		t.Error("NewWithCmd() with an invalid diff error = nil, want an error")
+	}
+}
 
-		expected := Diff{
-			"test/test": {{StartLine: 44, EndLine: 44}},
-		}
+func testNewWithCmdChanges(t *testing.T) {
+	setDiffRef(t, "test")
 
-		result, err := NewWithCmd(m.call)
+	m := &mock{
+		output: []byte(testDiff),
+	}
 
-		if err != nil || !reflect.DeepEqual(result, expected) {
-			t.Log("err", err)
-			t.Log("result", result)
-			t.Error("unexpected result")
-		}
-	})
+	expected := Diff{
+		"test/test": {{StartLine: 44, EndLine: 44}},
+	}
+
+	result, err := NewWithCmd(testDir, m.call)
+
+	if err != nil {
+		t.Errorf("NewWithCmd() error = %v, want nil", err)
+	}
+	if !reflect.DeepEqual(result, expected) {
+		t.Errorf("NewWithCmd() = %v, want %v", result, expected)
+	}
+}
+
+// setDiffRef registers the configuration reset before it sets the diff
+// reference, so the case restores the shared configuration when it ends.
+func setDiffRef(t *testing.T, ref string) {
+	t.Helper()
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	configuration.Set(configuration.UnleashDiffRef, ref)
 }
 
 type mock struct {

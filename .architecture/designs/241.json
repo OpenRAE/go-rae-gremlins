@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "issue": 241,
+  "summary": "Add mutant schemata. The new internal/schemata package rewrites each mutation site of the packages under test to a switch on the active mutant, type-checks the rewrite with go/packages, and builds the test binary of each package once with go test -c -overlay. It does not import internal/engine or internal/mutator: the engine gives each mutant as a file position and an edit (a replacement token, a double negation, or the values of an added return statement). Each spec of the mutation registry gives the edit of its mutants, so the registry stays the only definition of each mutation. internal/engine collects the mutants before it runs them, prepares the schema build, and runs each placed mutant with the prebuilt test binary and GREMLINS_MUTANT=<id>. The schema run uses the memory plan, process.RunBounded, its own adaptive timeout plan, the build cache, GOTMPDIR, and the run context of the go test path, and it classifies a run as the go test path does. A mutant that the build cannot place runs with go test. The unleash.schemata setting and the --schemata flag turn schemata on; the default is off. Integration mode and dry runs do not use schemata. No status, JSON report field, or exit code changes. The tests that build and run Go programs have the integration build tag: make test, make cover, and lint include them, and the mutation runs and the regression proof run the other tests.",
+  "changes": [
+    {
+      "package": "internal/schemata",
+      "imports": [
+        "internal/log",
+        "internal/process"
+      ],
+      "test_imports": []
+    },
+    {
+      "package": "internal/engine",
+      "imports": [
+        "internal/configuration",
+        "internal/coverage",
+        "internal/diff",
+        "internal/engine/workdir",
+        "internal/engine/workerpool",
+        "internal/exclusion",
+        "internal/gomodule",
+        "internal/log",
+        "internal/mutator",
+        "internal/process",
+        "internal/report",
+        "internal/schemata",
+        "internal/typeinfo"
+      ],
+      "test_imports": [
+        "internal/configuration",
+        "internal/mutator",
+        "internal/typeinfo"
+      ]
+    },
+    {
+      "package": "internal/configuration"
+    },
+    {
+      "package": "cmd"
+    }
+  ],
+  "contracts": [
+    "cli",
+    "configuration",
+    "schema"
+  ],
+  "contract_changes": {
+    "cli": "compatible",
+    "configuration": "compatible",
+    "schema": "compatible"
+  },
+  "policies": [
+    "model",
+    "guidance",
+    "build",
+    "lint",
+    "contributing"
+  ],
+  "trust_boundaries": "Schemata runs inside the gremlins process on the module under test, as the go test path does. It loads the packages with go/packages, which runs go list. It writes the rewritten files, the overlay file, and the test binaries only under the run work directory, and it builds with go test -c in a copy of the module in that directory. Each placed mutant runs a prebuilt test binary in the worker copy, with the permissions of the user, as go test runs the same tests. It adds no download, credential, destination, or provider. The development checks stay local or in existing CI and execute no source. The other entries restate the unchanged modeled boundaries.",
+  "conflicts": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}
