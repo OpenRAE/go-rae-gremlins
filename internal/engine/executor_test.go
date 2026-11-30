@@ -31,6 +31,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
+	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
 	"github.com/OpenRAE/go-rae-gremlins/internal/engine"
 	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workdir"
 	"github.com/OpenRAE/go-rae-gremlins/internal/engine/workerpool"
@@ -475,16 +476,21 @@ type commandHolder struct {
 	m       sync.Mutex
 }
 
+// mutatorRunCase is one go test command check of a runnable mutant.
+type mutatorRunCase struct {
+	name               string
+	pkg                string
+	callDir            string
+	tags               string
+	wantPath           string
+	timeoutMin         string
+	timeoutCoefficient int
+	wantTimeout        time.Duration
+	intMode            bool
+}
+
 func TestMutatorRun(t *testing.T) {
-	testCases := []struct {
-		name               string
-		pkg                string
-		callDir            string
-		tags               string
-		wantPath           string
-		timeoutCoefficient int
-		intMode            bool
-	}{
+	testCases := []mutatorRunCase{
 		{
 			name:     "normal mode",
 			intMode:  false,
@@ -511,58 +517,108 @@ func TestMutatorRun(t *testing.T) {
 		},
 	}
 	for _, tc := range testCases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			settings := map[string]any{
-				configuration.UnleashIntegrationMode: tc.intMode,
-				configuration.UnleashTagsKey:         tc.tags,
-			}
-			if tc.timeoutCoefficient != 0 {
-				settings[configuration.UnleashTimeoutCoefficientKey] = tc.timeoutCoefficient
-			}
-			viperSet(settings)
-			defer viperReset()
-
-			mod := gomodule.GoModule{
-				Name:       expectedModule,
-				Root:       ".",
-				CallingDir: tc.callDir,
-			}
-			wdDealer := newWdDealerStub(t)
-			holder := &commandHolder{}
-			mjd := newExecutorDealer(t, mod, wdDealer, expectedTimeout,
-				engine.WithExecContext(fakeExecCommandSuccessWithHolder(holder)))
-			mut := &mutantStub{
-				status:  mutator.Runnable,
-				mutType: mutator.ConditionalsBoundary,
-				pkg:     tc.pkg,
-			}
-			outCh := make(chan engine.ExecutorResult)
-			wg := sync.WaitGroup{}
-			wg.Add(1)
-			executor := mjd.NewExecutor(mut, outCh, &wg)
-			w := &workerpool.Worker{
-				Name: testWorkerName,
-				ID:   1,
-			}
-			startExecutor(t, executor, w, outCh, &wg, "executor")
-
-			wantTimeout := 2*time.Second + expectedTimeout*engine.DefaultTimeoutCoefficient
-			if tc.timeoutCoefficient != 0 {
-				wantTimeout = 2*time.Second + expectedTimeout*time.Duration(tc.timeoutCoefficient)
-			}
-			want := fmt.Sprintf("go test -tags %s -timeout %s -failfast -vet=off %s", tc.tags, wantTimeout, tc.wantPath)
-			got := fmt.Sprintf("go %v", strings.Join(holder.args, " "))
-
-			if !cmp.Equal(got, want) {
-				t.Errorf("\n+ %s\n- %s\n", got, want)
-			}
-
-			wantDeadline := wantTimeout - 2*time.Second
-			if absTimeDiff(holder.timeout, wantDeadline) > time.Second {
-				t.Errorf("go test command deadline = %s, want within 1s of %s", holder.timeout, wantDeadline)
-			}
+			checkMutatorRun(t, tc)
 		})
+	}
+}
+
+func TestFeatureMutatorRunAppliesTheMinimumTimeout(t *testing.T) {
+	testCases := []mutatorRunCase{
+		{
+			name:        "a minimum timeout raises a short fallback timeout",
+			timeoutMin:  "90s",
+			wantTimeout: 90 * time.Second,
+			pkg:         examplePackage,
+			callDir:     exampleCallDir,
+			tags:        exampleTags,
+			wantPath:    "-count=1 " + examplePackage,
+		},
+		{
+			name:        "a minimum timeout applies in integration mode",
+			intMode:     true,
+			timeoutMin:  "90s",
+			wantTimeout: 90 * time.Second,
+			pkg:         examplePackage,
+			callDir:     exampleCallDir,
+			tags:        exampleTags,
+			wantPath:    "-p 1 ./...",
+		},
+		{
+			name:               "a minimum timeout below the fallback timeout changes nothing",
+			timeoutCoefficient: 4,
+			timeoutMin:         "1s",
+			pkg:                examplePackage,
+			callDir:            exampleCallDir,
+			tags:               exampleTags,
+			wantPath:           "-count=1 " + examplePackage,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkMutatorRun(t, tc)
+		})
+	}
+}
+
+// checkMutatorRun runs the mutant of tc with a fake go command and checks the
+// go test arguments and the deadline of the command.
+func checkMutatorRun(t *testing.T, tc mutatorRunCase) {
+	t.Helper()
+	settings := map[string]any{
+		configuration.UnleashIntegrationMode: tc.intMode,
+		configuration.UnleashTagsKey:         tc.tags,
+	}
+	if tc.timeoutCoefficient != 0 {
+		settings[configuration.UnleashTimeoutCoefficientKey] = tc.timeoutCoefficient
+	}
+	if tc.timeoutMin != "" {
+		settings[configuration.UnleashTimeoutMinKey] = tc.timeoutMin
+	}
+	viperSet(settings)
+	defer viperReset()
+
+	mod := gomodule.GoModule{
+		Name:       expectedModule,
+		Root:       ".",
+		CallingDir: tc.callDir,
+	}
+	wdDealer := newWdDealerStub(t)
+	holder := &commandHolder{}
+	mjd := newExecutorDealer(t, mod, wdDealer, expectedTimeout,
+		engine.WithExecContext(fakeExecCommandSuccessWithHolder(holder)))
+	mut := &mutantStub{
+		status:  mutator.Runnable,
+		mutType: mutator.ConditionalsBoundary,
+		pkg:     tc.pkg,
+	}
+	outCh := make(chan engine.ExecutorResult)
+	wg := sync.WaitGroup{}
+	wg.Add(1)
+	executor := mjd.NewExecutor(mut, outCh, &wg)
+	w := &workerpool.Worker{
+		Name: testWorkerName,
+		ID:   1,
+	}
+	startExecutor(t, executor, w, outCh, &wg, "executor")
+
+	wantTimeout := 2*time.Second + expectedTimeout*engine.DefaultTimeoutCoefficient
+	if tc.timeoutCoefficient != 0 {
+		wantTimeout = 2*time.Second + expectedTimeout*time.Duration(tc.timeoutCoefficient)
+	}
+	if tc.wantTimeout != 0 {
+		wantTimeout = 2*time.Second + tc.wantTimeout
+	}
+	want := fmt.Sprintf("go test -tags %s -timeout %s -failfast -vet=off %s", tc.tags, wantTimeout, tc.wantPath)
+	got := fmt.Sprintf("go %v", strings.Join(holder.args, " "))
+
+	if !cmp.Equal(got, want) {
+		t.Errorf("\n+ %s\n- %s\n", got, want)
+	}
+
+	wantDeadline := wantTimeout - 2*time.Second
+	if absTimeDiff(holder.timeout, wantDeadline) > time.Second {
+		t.Errorf("go test command deadline = %s, want within 1s of %s", holder.timeout, wantDeadline)
 	}
 }
 
@@ -896,6 +952,18 @@ func TestFeatureExecutorReportsMemoryError(t *testing.T) {
 	}
 	if mut.status != mutator.MemoryError {
 		t.Errorf("mutant status = %v, want %v", mut.status, mutator.MemoryError)
+	}
+}
+
+func TestFeatureNewExecutorDealerRejectsAnInvalidMinimumTimeout(t *testing.T) {
+	viperSet(map[string]any{configuration.UnleashTimeoutMinKey: "30"})
+	defer viperReset()
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: exampleCallDir}
+
+	_, err := engine.NewExecutorDealer(mod, newWdDealerStub(t), goBuildCache(t), coverage.Result{Elapsed: expectedTimeout})
+
+	if err == nil || !strings.Contains(err.Error(), configuration.UnleashTimeoutMinKey) {
+		t.Errorf("NewExecutorDealer() error = %v, want an error that names %q", err, configuration.UnleashTimeoutMinKey)
 	}
 }
 

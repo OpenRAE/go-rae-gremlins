@@ -45,30 +45,35 @@ const (
 // sample uses the fallback timeout. A sample is the elapsed time of a test
 // run of the package whose tests passed. The plan keeps the largest sample
 // of each package, and a later run uses margin times that sample, capped
-// at the fallback. The executors of one dealer share one plan.
+// at the fallback. No timeout is shorter than the minimum. The executors of
+// one dealer share one plan.
 type timeoutPlan struct {
 	samples  map[string]time.Duration
 	mu       sync.Mutex
 	fallback time.Duration
+	minimum  time.Duration
 	margin   int
 	adaptive bool
 }
 
 // newTimeoutPlan returns the plan for baseline, the elapsed time of the
 // coverage run. The fallback timeout is coefficient times baseline. A zero
-// coefficient or margin selects its default. A plan that is not adaptive
-// always uses the fallback timeout.
-func newTimeoutPlan(baseline time.Duration, coefficient, margin int, adaptive bool) *timeoutPlan {
+// coefficient or margin selects its default. minimum is the shortest
+// timeout; zero sets no minimum. A plan that is not adaptive always uses
+// the fallback timeout.
+func newTimeoutPlan(baseline, minimum time.Duration, coefficient, margin int, adaptive bool) *timeoutPlan {
 	if coefficient == 0 {
 		coefficient = DefaultTimeoutCoefficient
 	}
 	if margin == 0 {
 		margin = DefaultTimeoutSafetyMargin
 	}
+	minimum = min(minimum, maxTimeout)
 
 	return &timeoutPlan{
 		samples:  make(map[string]time.Duration),
-		fallback: scaleTimeout(baseline, coefficient),
+		fallback: max(scaleTimeout(baseline, coefficient), minimum),
+		minimum:  minimum,
 		margin:   margin,
 		adaptive: adaptive,
 	}
@@ -86,7 +91,7 @@ func (p *timeoutPlan) timeout(pkg string) time.Duration {
 		return p.fallback
 	}
 
-	return min(scaleTimeout(sample, p.margin), p.fallback)
+	return max(min(scaleTimeout(sample, p.margin), p.fallback), p.minimum)
 }
 
 // record keeps elapsed as the sample of pkg when it is larger than the
@@ -108,8 +113,13 @@ func (p *timeoutPlan) String() string {
 		return fmt.Sprintf("Timeout of each test run: %s", p.fallback)
 	}
 
-	return fmt.Sprintf("Timeout of each test run: %s, or %d times the longest passing run of its package, if shorter",
+	s := fmt.Sprintf("Timeout of each test run: %s, or %d times the longest passing run of its package, if shorter",
 		p.fallback, p.margin)
+	if p.minimum > 0 {
+		s += fmt.Sprintf(", but at least %s", p.minimum)
+	}
+
+	return s
 }
 
 // scaleTimeout returns n times the larger of d and minTimeoutBase, at most

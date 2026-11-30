@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mitchellh/go-homedir"
 	"github.com/spf13/viper"
@@ -48,6 +49,7 @@ const (
 	UnleashTestCPUKey             = "unleash.test-cpu"
 	UnleashTimeoutCoefficientKey  = "unleash.timeout-coefficient"
 	UnleashTimeoutSafetyMarginKey = "unleash.timeout-safety-margin"
+	UnleashTimeoutMinKey          = "unleash.timeout-min"
 	UnleashMemoryBudgetKey        = "unleash.memory-budget"
 	UnleashIntegrationMode        = "unleash.integration"
 	UnleashSchemataKey            = "unleash.schemata"
@@ -286,6 +288,7 @@ func typedKeys() map[string]func(any) error {
 		UnleashTestCPUKey:             checkInt,
 		UnleashTimeoutCoefficientKey:  checkInt,
 		UnleashTimeoutSafetyMarginKey: checkInt,
+		UnleashTimeoutMinKey:          checkDuration,
 		UnleashMemoryBudgetKey:        checkSize,
 		UnleashIntegrationMode:        checkBool,
 		UnleashSchemataKey:            checkBool,
@@ -399,6 +402,31 @@ func checkSize(v any) error {
 	_, err := ParseSize(s)
 
 	return err
+}
+
+// checkDuration accepts a duration that ParseDuration accepts.
+func checkDuration(v any) error {
+	if !isScalar(v) {
+		return fmt.Errorf("%v (%T) is not a duration", v, v)
+	}
+	_, err := ParseDuration(fmt.Sprint(v))
+
+	return err
+}
+
+// ParseDuration parses a non-negative duration that time.ParseDuration
+// accepts, for example "30s" or "1m30s". An empty value is zero. A number
+// without a unit, other than 0, is not a duration.
+func ParseDuration(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%q is not a non-negative duration such as 30s or 1m30s", s)
+	}
+
+	return d, nil
 }
 
 // ParseSize parses a positive byte count with an optional binary unit

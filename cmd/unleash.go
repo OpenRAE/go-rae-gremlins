@@ -67,6 +67,7 @@ const (
 	paramWorkers            = "workers"
 	paramTimeoutCoefficient = "timeout-coefficient"
 	paramTimeoutMargin      = "timeout-safety-margin"
+	paramTimeoutMin         = "timeout-min"
 	paramMemoryBudget       = "memory-budget"
 
 	// Thresholds.
@@ -393,6 +394,10 @@ func unleashFlags() []*flags.Flag {
 		{
 			Name: paramTimeoutMargin, CfgKey: configuration.UnleashTimeoutSafetyMarginKey, DefaultV: 0,
 			Usage: "the multiplier of the longest passing test run of a package that gives its timeout (default 2)",
+		},
+		{
+			Name: paramTimeoutMin, CfgKey: configuration.UnleashTimeoutMinKey, DefaultV: "",
+			Usage: "the shortest timeout of each test run, such as 30s or 1m30s (default: no minimum)",
 		},
 		{
 			Name: paramMemoryBudget, CfgKey: configuration.UnleashMemoryBudgetKey, DefaultV: "",

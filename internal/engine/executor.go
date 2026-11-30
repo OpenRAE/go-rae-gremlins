@@ -106,9 +106,13 @@ func NewExecutorDealer(
 	dryRun := configuration.Get[bool](configuration.UnleashDryRunKey)
 	integrationMode := configuration.Get[bool](configuration.UnleashIntegrationMode)
 	testCPU := configuration.Get[int](configuration.UnleashTestCPUKey)
+	minTimeout, err := configuration.ParseDuration(configuration.Get[string](configuration.UnleashTimeoutMinKey))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", configuration.UnleashTimeoutMinKey, err)
+	}
 	coefficient := configuration.Get[int](configuration.UnleashTimeoutCoefficientKey)
 	margin := configuration.Get[int](configuration.UnleashTimeoutSafetyMarginKey)
-	timeouts := newTimeoutPlan(baseline.Elapsed, coefficient, margin, !integrationMode)
+	timeouts := newTimeoutPlan(baseline.Elapsed, minTimeout, coefficient, margin, !integrationMode)
 
 	// Integration mode runs the complete test suite for each mutant, so it
 	// halves the CPUs of each test run, as the worker pool halves the workers.
@@ -133,7 +137,7 @@ func NewExecutorDealer(
 		testCPU:         testCPU,
 		memory:          memory,
 		timeouts:        timeouts,
-		schemaTimeouts:  newTimeoutPlan(baseline.Elapsed, coefficient, margin, true),
+		schemaTimeouts:  newTimeoutPlan(baseline.Elapsed, minTimeout, coefficient, margin, true),
 		overlays:        newOverlayCache(),
 		schemata:        configuration.Get[bool](configuration.UnleashSchemataKey),
 		execContext:     exec.CommandContext,

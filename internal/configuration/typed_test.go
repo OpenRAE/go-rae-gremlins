@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/pflag"
@@ -182,6 +183,7 @@ func bindFlags(t *testing.T, args []string) {
 	fs.Int("test-cpu", 0, "")
 	fs.Int("timeout-coefficient", 0, "")
 	fs.Int("timeout-safety-margin", 0, "")
+	fs.String("timeout-min", "", "")
 	fs.Float64("threshold-efficacy", 0, "")
 	fs.Float64("threshold-mcover", 0, "")
 	fs.StringArray("exclude-files", nil, "")
@@ -194,6 +196,7 @@ func bindFlags(t *testing.T, args []string) {
 		UnleashTestCPUKey:             "test-cpu",
 		UnleashTimeoutCoefficientKey:  "timeout-coefficient",
 		UnleashTimeoutSafetyMarginKey: "timeout-safety-margin",
+		UnleashTimeoutMinKey:          "timeout-min",
 		UnleashThresholdEfficacyKey:   "threshold-efficacy",
 		UnleashThresholdMCoverageKey:  "threshold-mcover",
 		UnleashExcludeFiles:           "exclude-files",
@@ -277,6 +280,26 @@ func TestFeatureValidateRejectsInvalidValues(t *testing.T) {
 			wantKey: []string{UnleashTimeoutSafetyMarginKey},
 		},
 		{
+			name:    "minimum timeout without a unit from file",
+			config:  "unleash:\n  timeout-min: 30\n",
+			wantKey: []string{UnleashTimeoutMinKey},
+		},
+		{
+			name:    "negative minimum timeout from flag",
+			flags:   []string{"--timeout-min=-1s"},
+			wantKey: []string{UnleashTimeoutMinKey},
+		},
+		{
+			name:    "minimum timeout not a duration from environment",
+			env:     map[string]string{"GREMLINS_UNLEASH_TIMEOUT_MIN": "soon"},
+			wantKey: []string{UnleashTimeoutMinKey},
+		},
+		{
+			name:    "minimum timeout list from file",
+			config:  "unleash:\n  timeout-min: [30s]\n",
+			wantKey: []string{UnleashTimeoutMinKey},
+		},
+		{
 			name:    "negative workers from flag over valid file",
 			config:  "unleash:\n  workers: 2\n",
 			flags:   []string{"--workers=-4"},
@@ -357,6 +380,18 @@ func TestFeatureValidateAcceptsNumericBounds(t *testing.T) {
 				"--workers=0", "--test-cpu=0", "--timeout-coefficient=0",
 				"--threshold-efficacy=0", "--threshold-mcover=0",
 			},
+		},
+		{
+			name:   "minimum timeout from file",
+			config: "unleash:\n  timeout-min: 1m30s\n",
+		},
+		{
+			name:   "zero minimum timeout from file",
+			config: "unleash:\n  timeout-min: 0\n",
+		},
+		{
+			name:  "minimum timeout from flag",
+			flags: []string{"--timeout-min=30s"},
 		},
 		{
 			name: "upper bounds from flags",
@@ -509,6 +544,37 @@ func TestFeatureParseSize(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("ParseSize(%q) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFeatureParseDuration(t *testing.T) {
+	testCases := map[string]struct {
+		in      string
+		want    time.Duration
+		wantErr bool
+	}{
+		"seconds":        {in: "30s", want: 30 * time.Second},
+		"compound":       {in: "1m30s", want: 90 * time.Second},
+		"fraction":       {in: "1.5s", want: 1500 * time.Millisecond},
+		"empty":          {in: ""},
+		"zero":           {in: "0"},
+		"zero with unit": {in: "0s"},
+		"number":         {in: "30", wantErr: true},
+		"negative":       {in: "-1s", wantErr: true},
+		"unknown unit":   {in: "30d", wantErr: true},
+		"not a duration": {in: "soon", wantErr: true},
+		"overflow":       {in: "9999999999h", wantErr: true},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			got, err := ParseDuration(tc.in)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ParseDuration(%q) error = %v, want error %t", tc.in, err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("ParseDuration(%q) = %s, want %s", tc.in, got, tc.want)
 			}
 		})
 	}
