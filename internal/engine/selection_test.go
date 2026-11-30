@@ -280,6 +280,29 @@ func TestFeatureSelectionFallsBackToTheWholeSuites(t *testing.T) {
 	}
 }
 
+// TestFeatureSelectionKeepsAPatternAtTheLimit checks the exact limit of the
+// -run pattern: 16 KiB selects, and one more byte runs the whole suite.
+func TestFeatureSelectionKeepsAPatternAtTheLimit(t *testing.T) {
+	const limit = 16 << 10
+	// The pattern is "^(" + name + ")$".
+	atLimit := "Test" + strings.Repeat("A", limit-len("^()$")-len("Test"))
+	testCases := map[string]struct {
+		name string
+		want string
+	}{
+		"a pattern at the limit selects":        {name: atLimit, want: goTest + " -count=1 -run ^(" + atLimit + ")$ " + vmPkg},
+		"a longer pattern runs the whole suite": {name: atLimit + "A", want: goTest + " -count=1 " + vmPkg},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			got, _, _ := selectionRun{sel: selectorStub{vmPkg: true}, covering: ids(vmPkg, tc.name)}.run(t)
+			if got != tc.want {
+				t.Errorf("go test command = %.80q..., want %.80q...", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestFeatureSelectionRunsTheModuleWhenThePackageListIsTooLong checks that
 // a command line longer than the platform limit runs ./... from the module
 // root with the same tests (issue #249).

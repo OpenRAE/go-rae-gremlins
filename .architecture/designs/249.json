@@ -29,6 +29,9 @@
       ],
       "test_imports": [
         "internal/configuration",
+        "internal/coverage",
+        "internal/engine",
+        "internal/gomodule",
         "internal/mutator"
       ]
     },

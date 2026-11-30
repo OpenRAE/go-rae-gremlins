@@ -18,6 +18,7 @@ package coverage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,12 +94,8 @@ func (t *TestMap) Tests() []TestID {
 	for id := range t.profiles {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool {
-		if ids[i].Pkg != ids[j].Pkg {
-			return ids[i].Pkg < ids[j].Pkg
-		}
-
-		return ids[i].Name < ids[j].Name
+	slices.SortFunc(ids, func(a, b TestID) int {
+		return cmp.Or(strings.Compare(a.Pkg, b.Pkg), strings.Compare(a.Name, b.Name))
 	})
 
 	return ids
@@ -373,7 +370,7 @@ func parsePackageList(out string) []testPackage {
 			hasTests:   internal+external > 0,
 		})
 	}
-	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].importPath < pkgs[j].importPath })
+	slices.SortFunc(pkgs, func(a, b testPackage) int { return strings.Compare(a.importPath, b.importPath) })
 
 	return pkgs
 }

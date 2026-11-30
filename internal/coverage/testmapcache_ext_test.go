@@ -134,12 +134,12 @@ func allTests() []string {
 func TestFeatureMapCacheReusesUnchangedPackages(t *testing.T) {
 	h := newCacheHarness(t)
 
-	first := h.build("TestTestMapHelperProcess", "")
+	first := h.build("TestFeatureTestMapHelperProcess", "")
 	if diff := cmp.Diff(allTests(), h.testsRun()); diff != "" {
 		t.Fatalf("the first build should run every test (-want +got):\n%s", diff)
 	}
 
-	second := h.build("TestTestMapHelperProcess", "")
+	second := h.build("TestFeatureTestMapHelperProcess", "")
 
 	// Nothing changed, so nothing needed running — and the map is the same map.
 	if got := h.testsRun(); len(got) != 0 {
@@ -162,8 +162,8 @@ func TestFeatureMapCacheReusesUnchangedPackages(t *testing.T) {
 func TestFeatureMapCacheRemapsOnlyThePackageWhoseBuildIDChanged(t *testing.T) {
 	h := newCacheHarness(t)
 
-	h.build("TestTestMapHelperProcess", "")
-	h.build("TestTestMapHelperProcess", "example.com/vm=changed-by-a-dependency")
+	h.build("TestFeatureTestMapHelperProcess", "")
+	h.build("TestFeatureTestMapHelperProcess", "example.com/vm=changed-by-a-dependency")
 
 	want := []string{sizeAscending}
 	if diff := cmp.Diff(want, h.testsRun()); diff != "" {
@@ -174,14 +174,14 @@ func TestFeatureMapCacheRemapsOnlyThePackageWhoseBuildIDChanged(t *testing.T) {
 func TestFeatureMapCacheDoesNotKeepAPackageItCouldNotMapWhole(t *testing.T) {
 	h := newCacheHarness(t)
 
-	first := h.build("TestTestMapHelperProcessFailingTest", "")
+	first := h.build("TestFeatureTestMapHelperProcessFailingTest", "")
 	if first.Mapped(exampleModule) {
 		t.Fatal("the package with an unrunnable test should not be mapped")
 	}
 
 	// Caching a half-mapped package would make the gap permanent, so the next
 	// run has to try it again.
-	h.build("TestTestMapHelperProcessFailingTest", "")
+	h.build("TestFeatureTestMapHelperProcessFailingTest", "")
 
 	if got := h.testsRun(); !contains(got, rangeDescending) {
 		t.Errorf("want the unmappable package retried, got %v", got)
@@ -205,13 +205,13 @@ func TestFeatureMapCacheRebuildsWhenTheFileIsUnusable(t *testing.T) {
 	for name, corrupt := range testCases {
 		t.Run(name, func(t *testing.T) {
 			h := newCacheHarness(t)
-			h.build("TestTestMapHelperProcess", "")
+			h.build("TestFeatureTestMapHelperProcess", "")
 
 			if err := corrupt(h.cacheFile()); err != nil {
 				t.Fatalf("cannot set up the case: %v", err)
 			}
 
-			tm := h.build("TestTestMapHelperProcess", "")
+			tm := h.build("TestFeatureTestMapHelperProcess", "")
 
 			// A cache that cannot be read costs a rebuild, never a wrong map and
 			// never a failed run.
@@ -228,8 +228,8 @@ func TestFeatureMapCacheRebuildsWhenTheFileIsUnusable(t *testing.T) {
 func TestFeatureMapCacheSurvivesTheRoundTripExactly(t *testing.T) {
 	h := newCacheHarness(t)
 
-	first := h.build("TestTestMapHelperProcess", "")
-	second := h.build("TestTestMapHelperProcess", "")
+	first := h.build("TestFeatureTestMapHelperProcess", "")
+	second := h.build("TestFeatureTestMapHelperProcess", "")
 
 	pos := token.Position{Filename: vmFile, Line: clampedLine, Column: 3}
 	if diff := cmp.Diff(coveringTests(first, pos), coveringTests(second, pos)); diff != "" {
@@ -286,10 +286,10 @@ func TestFeatureMapCacheRemapsWhenATestInputChanges(t *testing.T) {
 			// The fake binaries run in their package directories: the root
 			// package reads ../vm/testdata/input.txt after a chdir.
 			h.testLog = "getenv GREMLINS_TEST_INPUT;chdir ..;open vm/testdata/input.txt;stat vm/testdata"
-			h.build("TestTestMapHelperProcess", "")
+			h.build("TestFeatureTestMapHelperProcess", "")
 
 			tc.change(t, h)
-			h.build("TestTestMapHelperProcess", "")
+			h.build("TestFeatureTestMapHelperProcess", "")
 
 			if diff := cmp.Diff(tc.want, h.testsRun()); diff != "" {
 				t.Errorf("tests run after the change mismatch (-want +got):\n%s", diff)
@@ -304,10 +304,10 @@ func TestFeatureMapCacheIgnoresFilesOutsideTheModule(t *testing.T) {
 	h := newCacheHarness(t)
 	outside := filepath.Join(t.TempDir(), "tmpfile")
 	h.testLog = "open " + outside
-	h.build("TestTestMapHelperProcess", "")
+	h.build("TestFeatureTestMapHelperProcess", "")
 
 	writeFixture(t, outside, "written by the test")
-	h.build("TestTestMapHelperProcess", "")
+	h.build("TestFeatureTestMapHelperProcess", "")
 
 	if got := h.testsRun(); len(got) != 0 {
 		t.Errorf("tests run after a change outside the module = %v, want none", got)
@@ -319,8 +319,8 @@ func TestFeatureMapCacheIgnoresFilesOutsideTheModule(t *testing.T) {
 func TestFeatureMapCacheDoesNotKeepAPackageWithoutATestLog(t *testing.T) {
 	h := newCacheHarness(t)
 	h.testLog = "none"
-	h.build("TestTestMapHelperProcess", "")
-	tm := h.build("TestTestMapHelperProcess", "")
+	h.build("TestFeatureTestMapHelperProcess", "")
+	tm := h.build("TestFeatureTestMapHelperProcess", "")
 
 	if diff := cmp.Diff(allTests(), h.testsRun()); diff != "" {
 		t.Errorf("tests run without test logs mismatch (-want +got):\n%s", diff)

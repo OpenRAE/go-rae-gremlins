@@ -36,6 +36,10 @@ import (
 // can reuse a cached test result.
 const testLogHeader = "# test log"
 
+// maxTestLogLine is the longest record of a test log that Gremlins reads. A
+// longer record makes the inputs unknown.
+const maxTestLogLine = 1 << 20
+
 // testInputs are the environment variables and the files in the module that
 // the tests of one package read, as their test logs record them. The build ID
 // of a test binary does not cover them, so the cache checks them too.
@@ -83,7 +87,7 @@ func (c *inputCollector) add(testLog []byte, dir string) {
 	}
 	pwd := dir
 	sc := bufio.NewScanner(bytes.NewReader(testLog[len(testLogHeader)+1:]))
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	sc.Buffer(nil, maxTestLogLine)
 	for sc.Scan() {
 		op, name, ok := strings.Cut(sc.Text(), " ")
 		if !ok {

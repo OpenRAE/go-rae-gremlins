@@ -44,7 +44,7 @@ type record struct {
 
 func fakeGo(helper, recordPath string) func(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		cs := append([]string{"-test.run=" + helper, "--", name}, args...)
+		cs := append([]string{"-test.run=^" + helper + "$", "--", name}, args...)
 		// #nosec G204 G702 - the test runs its own binary as the fake go command
 		cmd := exec.CommandContext(ctx, os.Args[0], cs...)
 		cmd.Env = []string{"GO_TEST_PROCESS=1", "GORACE=atexit_sleep_ms=0", recordEnv + "=" + recordPath}
@@ -62,7 +62,7 @@ func TestFeatureNewListsTheWholeModule(t *testing.T) {
 	recordPath := filepath.Join(t.TempDir(), "record.json")
 	cfg := deps.Config{Root: root, BuildCache: filepath.Join(root, "cache"), Tags: "a,b"}
 
-	g, err := deps.NewWithCmd(t.Context(), fakeGo("TestDepsHelperProcess", recordPath), cfg)
+	g, err := deps.NewWithCmd(t.Context(), fakeGo("TestFeatureDepsHelperProcess", recordPath), cfg)
 	if err != nil {
 		t.Fatalf("NewWithCmd() error = %v, want nil", err)
 	}
@@ -101,7 +101,7 @@ func TestFeatureNewListsTheWholeModule(t *testing.T) {
 func TestFeatureNewFailsWhenGoListFails(t *testing.T) {
 	cfg := deps.Config{Root: t.TempDir(), BuildCache: t.TempDir()}
 
-	_, err := deps.NewWithCmd(t.Context(), fakeGo("TestDepsHelperProcessFailure", ""), cfg)
+	_, err := deps.NewWithCmd(t.Context(), fakeGo("TestFeatureDepsHelperProcessFailure", ""), cfg)
 
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
@@ -114,12 +114,12 @@ func TestFeatureNewStopsOnCancel(t *testing.T) {
 	cancel()
 	cfg := deps.Config{Root: t.TempDir(), BuildCache: t.TempDir()}
 
-	if _, err := deps.NewWithCmd(ctx, fakeGo("TestDepsHelperProcess", ""), cfg); err == nil {
+	if _, err := deps.NewWithCmd(ctx, fakeGo("TestFeatureDepsHelperProcess", ""), cfg); err == nil {
 		t.Error("NewWithCmd(cancelled context) error = nil, want an error")
 	}
 }
 
-func TestDepsHelperProcess(_ *testing.T) {
+func TestFeatureDepsHelperProcess(_ *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
@@ -151,7 +151,7 @@ func TestDepsHelperProcess(_ *testing.T) {
 	os.Exit(0) // skipcq: RVV-A0003
 }
 
-func TestDepsHelperProcessFailure(_ *testing.T) {
+func TestFeatureDepsHelperProcessFailure(_ *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}

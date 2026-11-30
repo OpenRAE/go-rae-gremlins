@@ -105,7 +105,7 @@ func buildMap(t *testing.T, helper string) *coverage.TestMap {
 }
 
 func TestFeatureBuildTestMap(t *testing.T) {
-	tm := buildMap(t, "TestTestMapHelperProcess")
+	tm := buildMap(t, "TestFeatureTestMapHelperProcess")
 
 	t.Run("maps every test of every package", func(t *testing.T) {
 		if got := tm.Len(); got != 3 {
@@ -163,7 +163,7 @@ func TestFeatureBuildTestMap(t *testing.T) {
 }
 
 func TestFeatureBuildTestMapLeavesAPackageUnmappedWhenATestCannotBeRun(t *testing.T) {
-	tm := buildMap(t, "TestTestMapHelperProcessFailingTest")
+	tm := buildMap(t, "TestFeatureTestMapHelperProcessFailingTest")
 
 	// Half a package is worse than none of it: what is missing from the map is
 	// exactly what selection would silently skip, so the package must fall back
@@ -180,7 +180,7 @@ func TestFeatureBuildTestMapLeavesAPackageUnmappedWhenATestCannotBeRun(t *testin
 }
 
 func TestFeatureBuildTestMapLeavesAPackageUnmappedWhenItsTestsCannotCompile(t *testing.T) {
-	tm := buildMap(t, "TestTestMapHelperProcessCompileFailure")
+	tm := buildMap(t, "TestFeatureTestMapHelperProcessCompileFailure")
 
 	if tm.Mapped(exampleModule) {
 		t.Error("expected the package whose tests do not compile to be unmapped")
@@ -196,7 +196,7 @@ func TestFeatureBuildTestMapFailsWhenThePackagesCannotBeListed(t *testing.T) {
 
 	mod := gomodule.GoModule{Name: exampleModule, Root: ".", CallingDir: "."}
 	cov := coverage.NewWithCmd(
-		fakeGoCommand("TestTestMapHelperProcessListFailure", fixtureRoot(t)), t.TempDir(), t.TempDir(), mod,
+		fakeGoCommand("TestFeatureTestMapHelperProcessListFailure", fixtureRoot(t)), t.TempDir(), t.TempDir(), mod,
 		coverage.WithTestMapCacheDir(t.TempDir()))
 
 	if _, err := cov.BuildTestMap(context.Background()); err == nil {
@@ -238,7 +238,7 @@ func fakeGoCommand(helper, pkgRoot string) fakeCommand {
 
 func fakeGoCommandWith(helper, pkgRoot, buildIDs, logPath, testLog string) fakeCommand {
 	return func(ctx context.Context, command string, args ...string) *exec.Cmd {
-		cs := []string{"-test.run=" + helper, "--", command}
+		cs := []string{"-test.run=^" + helper + "$", "--", command}
 		cs = append(cs, args...)
 		// #nosec G204 G702 - We are in tests, we don't care
 		cmd := exec.CommandContext(ctx, os.Args[0], cs...)
@@ -263,32 +263,32 @@ func fakeGoCommandWith(helper, pkgRoot, buildIDs, logPath, testLog string) fakeC
 	}
 }
 
-// TestTestMapHelperProcess stands in for the go command and for the test
+// TestFeatureTestMapHelperProcess stands in for the go command and for the test
 // binaries it compiles: it answers `go list`, pretends to compile, lists the
 // tests of the binary it is impersonating, and writes the profile a per-test
 // coverage run would produce.
-func TestTestMapHelperProcess(t *testing.T) {
+func TestFeatureTestMapHelperProcess(t *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
 	respondAsGo(t, "", "")
 }
 
-func TestTestMapHelperProcessFailingTest(t *testing.T) {
+func TestFeatureTestMapHelperProcessFailingTest(t *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
 	respondAsGo(t, rangeAscending, "")
 }
 
-func TestTestMapHelperProcessCompileFailure(t *testing.T) {
+func TestFeatureTestMapHelperProcessCompileFailure(t *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
 	respondAsGo(t, "", exampleModule)
 }
 
-func TestTestMapHelperProcessListFailure(t *testing.T) {
+func TestFeatureTestMapHelperProcessListFailure(t *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}

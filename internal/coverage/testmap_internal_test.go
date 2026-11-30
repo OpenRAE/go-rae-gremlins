@@ -19,6 +19,7 @@ package coverage
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -30,6 +31,7 @@ import (
 // Values of the test map tests.
 const (
 	testModule      = "example.com"
+	testVMPkg       = "example.com/vm"
 	internalPattern = "./internal/..."
 	testOne         = "TestOne"
 	srcDir          = "/src"
@@ -46,7 +48,7 @@ func TestFeatureParsePackageList(t *testing.T) {
 			out: "example.com\t/src\t2\t0\nexample.com/vm\t/src/vm\t0\t1\n",
 			want: []testPackage{
 				{importPath: testModule, dir: srcDir, hasTests: true},
-				{importPath: "example.com/vm", dir: "/src/vm", hasTests: true},
+				{importPath: testVMPkg, dir: "/src/vm", hasTests: true},
 			},
 		},
 		// A package with no test files is not an error and not a gap: it has
@@ -59,7 +61,7 @@ func TestFeatureParsePackageList(t *testing.T) {
 			out: "example.com/vm\t/src/vm\t1\t0\nexample.com\t/src\t1\t0\n",
 			want: []testPackage{
 				{importPath: testModule, dir: srcDir, hasTests: true},
-				{importPath: "example.com/vm", dir: "/src/vm", hasTests: true},
+				{importPath: testVMPkg, dir: "/src/vm", hasTests: true},
 			},
 		},
 		// go writes build diagnostics to the same stream, and none of them have
@@ -400,5 +402,125 @@ func TestFeatureTestInputsHashFollowsTheContents(t *testing.T) {
 	}
 	if got, _ := in.hash(lookup); got == base {
 		t.Error("hash() did not change when an opened file changed")
+	}
+}
+
+// TestFeatureCachePathDefaultsToTheUserCacheDirectory checks the default
+// location and that a relative module root names the same checkout as its
+// absolute path.
+func TestFeatureCachePathDefaultsToTheUserCacheDirectory(t *testing.T) {
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	t.Setenv("HOME", cacheHome)
+	t.Setenv("LocalAppData", cacheHome)
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("os.UserCacheDir() error = %v, want nil", err)
+	}
+	abs, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rel := &Coverage{mod: gomodule.GoModule{Name: testModule, Root: "."}}
+	got, err := rel.cachePath()
+	if err != nil {
+		t.Fatalf("cachePath() error = %v, want nil", err)
+	}
+	if !strings.HasPrefix(got, filepath.Join(base, "gremlins", "testmap")) {
+		t.Errorf("cachePath() = %s, want a file in %s", got, filepath.Join(base, "gremlins", "testmap"))
+	}
+	absolute := &Coverage{mod: gomodule.GoModule{Name: testModule, Root: abs}}
+	other, err := absolute.cachePath()
+	if err != nil {
+		t.Fatalf("cachePath() of the absolute root error = %v, want nil", err)
+	}
+	if other != got {
+		t.Errorf("cachePath() of the absolute root = %s, want %s of the relative root", other, got)
+	}
+}
+
+func TestFeatureCachePathFailsWithoutAUserCacheDirectory(t *testing.T) {
+	for _, name := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData", "home"} {
+		t.Setenv(name, "")
+	}
+	if _, err := os.UserCacheDir(); err == nil {
+		t.Skip("the platform gives a user cache directory without these variables")
+	}
+
+	c := &Coverage{mod: gomodule.GoModule{Name: testModule, Root: "."}}
+	if got, err := c.cachePath(); err == nil {
+		t.Errorf("cachePath() = %s, want an error", got)
+	}
+}
+
+// TestFeatureInputCollectorResolvesARelativeRoot checks that a relative
+// module root keeps the files below it.
+func TestFeatureInputCollectorResolvesARelativeRoot(t *testing.T) {
+	abs, err := filepath.Abs(filepath.Join("testdata", "x.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newInputCollector(".")
+	c.add([]byte("# test log\nopen "+abs+"\n"), ".")
+
+	got, ok := c.inputs()
+	if !ok {
+		t.Fatal("inputs() ok = false, want true")
+	}
+	if diff := cmp.Diff([]string{abs}, got.Open); diff != "" {
+		t.Errorf("inputs().Open mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestFeatureTestInputsHashFollowsADirectoryListing(t *testing.T) {
+	dir := t.TempDir()
+	in := testInputs{Open: []string{dir}}
+	before, ok := in.hash(os.LookupEnv)
+	if !ok {
+		t.Fatal("hash() ok = false, want true")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := in.hash(os.LookupEnv); after == before {
+		t.Error("hash() did not change when a file was added to an opened directory")
+	}
+}
+
+func TestFeatureTestIDString(t *testing.T) {
+	t.Parallel()
+
+	id := TestID{Pkg: testVMPkg, Name: "TestSize"}
+	if got := id.String(); got != "example.com/vm.TestSize" {
+		t.Errorf("String() = %q, want %q", got, "example.com/vm.TestSize")
+	}
+}
+
+// TestFeatureDescribeStatTellsAnErrorFromAMissingFile checks that a stat that
+// fails for another reason than a missing file has its own description, so a
+// change between the two cases changes the hash.
+func TestFeatureDescribeStatTellsAnErrorFromAMissingFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("the test needs a directory that the user cannot search")
+	}
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The directory stays empty, so the cleanup of t.TempDir can remove it
+	// without a search permission.
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	missing := describeStat(filepath.Join(dir, "missing"))
+	denied := describeStat(filepath.Join(locked, "file"))
+	if missing != "missing" {
+		t.Errorf("describeStat(missing file) = %q, want %q", missing, "missing")
+	}
+	if !strings.HasPrefix(denied, "error ") {
+		t.Errorf("describeStat(file in a locked directory) = %q, want an error description", denied)
 	}
 }

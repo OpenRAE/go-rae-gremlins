@@ -301,9 +301,7 @@ func (m *mutantExecutor) runTests(ctx context.Context, rootDir string) (mutator.
 	defer release()
 
 	run, key := m.testRun()
-	if len(run.names) > 0 {
-		m.mutant.SetTestsRun(run.names)
-	}
+	m.mutant.SetTestsRun(run.names)
 	timeout := m.timeouts.timeout(key)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -355,12 +353,19 @@ func (m *mutantExecutor) testRun() (testRun, string) {
 	if m.integrationMode {
 		return testRun{pkgs: []string{"./..."}, fromRoot: true}, pkg
 	}
-	run := m.selection.plan(m.mutant)
-	if commandLength(m.getTestArgs(run, maxTimeout)) > maxCommandLine {
-		run = testRun{pkgs: []string{"./..."}, tests: run.tests, names: run.names, fromRoot: true}
-	}
+	run := m.fit(m.selection.plan(m.mutant))
 
 	return run, run.key()
+}
+
+// fit returns run, or the same tests of ./... from the module root when the
+// command line of run is longer than maxCommandLine.
+func (m *mutantExecutor) fit(run testRun) testRun {
+	if commandLength(m.getTestArgs(run, maxTimeout)) > maxCommandLine {
+		return testRun{pkgs: []string{"./..."}, tests: run.tests, names: run.names, fromRoot: true}
+	}
+
+	return run
 }
 
 // commandLength returns the length of the go command line with args.

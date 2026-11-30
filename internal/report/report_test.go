@@ -785,6 +785,11 @@ func TestFeatureMutantLogNamesTheTestsASurvivingMutantSurvived(t *testing.T) {
 			testsRun: []string{"example.com.TestRange"},
 			want:     "      KILLED CONDITIONALS_BOUNDARY at aFolder/aFile.go:12:3\n",
 		},
+		"a list at the limit is complete": {
+			status:   mutator.Lived,
+			testsRun: []string{"p.T1", "p.T2", "p.T3", "p.T4", "p.T5"},
+			want:     livedLine + "         not caught by: p.T1, p.T2, p.T3, p.T4, p.T5\n",
+		},
 		"a long list is cut short and counted": {
 			status:   mutator.Lived,
 			testsRun: []string{"p.T1", "p.T2", "p.T3", "p.T4", "p.T5", "p.T6", "p.T7"},
