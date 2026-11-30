@@ -437,7 +437,9 @@ var buildFailureMarkers = [][]byte{
 // the linker, gives errSignaled. The signal check comes before the build
 // failure markers, because go test gives a terminated compiler or linker as
 // a build failure.
-func getTestFailedStatus(exitErr *exec.ExitError, markers *markerWriter, signals *signalWriter) (mutator.Status, error) {
+func getTestFailedStatus(
+	exitErr *exec.ExitError, markers *markerWriter, signals *signalWriter,
+) (mutator.Status, error) {
 	if !exitErr.Exited() {
 		return 0, fmt.Errorf("%w: go command: %w", errSignaled, exitErr)
 	}

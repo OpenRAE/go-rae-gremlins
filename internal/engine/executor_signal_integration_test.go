@@ -99,7 +99,8 @@ func TestRegressionExecutorSignaledLinkerIsNotNotViable(t *testing.T) {
 	writeFiles(t, root, signalProbe)
 	wrapper := filepath.Join(t.TempDir(), "killlink.sh")
 	script := "#!/bin/sh\ncase \"$1\" in\n*/link) case \"$2\" in -V*) ;; *) kill -KILL $$ ;; esac ;;\nesac\nexec \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil { //nolint:gosec // G306: the wrapper must be executable.
+	//nolint:gosec // G306: the -toolexec wrapper must be executable.
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the -toolexec wrapper: %v", err)
 	}
 	t.Setenv("GOFLAGS", "-toolexec="+wrapper)

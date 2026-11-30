@@ -95,20 +95,26 @@ func runSignalCases(t *testing.T, testCases []signalCase) {
 
 			got := runExecutorOnce(t, newWdDealerStub(t), goCommand, mut)
 
-			if tc.wantErr == "" {
-				if got.Err != nil {
-					t.Fatalf("result error = %v, want nil", got.Err)
-				}
-				if mut.status != tc.wantStatus {
-					t.Errorf("mutant status = %v, want %v", mut.status, tc.wantStatus)
-				}
-
-				return
-			}
-			if got.Err == nil || !strings.Contains(got.Err.Error(), tc.wantErr) {
-				t.Errorf("result error = %v, want an error that names %q", got.Err, tc.wantErr)
-			}
-			checkFailedMutant(t, mut, true, true)
+			checkSignalResult(t, tc, got.Err, mut)
 		})
 	}
+}
+
+// checkSignalResult checks the result error and the mutant of tc.
+func checkSignalResult(t *testing.T, tc signalCase, err error, mut *mutantStub) {
+	t.Helper()
+	if tc.wantErr == "" {
+		if err != nil {
+			t.Fatalf("result error = %v, want nil", err)
+		}
+		if mut.status != tc.wantStatus {
+			t.Errorf("mutant status = %v, want %v", mut.status, tc.wantStatus)
+		}
+
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+		t.Errorf("result error = %v, want an error that names %q", err, tc.wantErr)
+	}
+	checkFailedMutant(t, mut, true, true)
 }

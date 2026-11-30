@@ -135,6 +135,7 @@ func TestFeatureSignalWriterBoundsItsMemory(t *testing.T) {
 		}
 	}
 	if len(w.tail) > signalKeep || len(w.head) > len(failLine) {
-		t.Errorf("kept %d head and %d tail bytes, want at most %d and %d", len(w.head), len(w.tail), len(failLine), signalKeep)
+		t.Errorf("kept %d head and %d tail bytes, want at most %d and %d",
+			len(w.head), len(w.tail), len(failLine), signalKeep)
 	}
 }

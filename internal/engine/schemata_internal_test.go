@@ -316,12 +316,8 @@ func TestFeatureRunBinaryClassifies(t *testing.T) {
 			return exec.CommandContext(ctx, "/bin/sh", "-c", "exit 2")
 		}},
 		// A signal from outside Gremlins gives no result (issue #253).
-		"signalled": {timeout: long, wantErr: errSignaled, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			return exec.CommandContext(ctx, "/bin/sh", "-c", "kill -KILL $$")
-		}},
-		"terminated": {timeout: long, wantErr: errSignaled, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			return exec.CommandContext(ctx, "/bin/sh", "-c", "kill -TERM $$")
-		}},
+		"signalled":  {timeout: long, wantErr: errSignaled, command: shellCommand("kill -KILL $$")},
+		"terminated": {timeout: long, wantErr: errSignaled, command: shellCommand("kill -TERM $$")},
 		"times_out": {timeout: time.Second, want: mutator.TimedOut, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 			return exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30")
 		}},
@@ -355,6 +351,14 @@ func TestFeatureRunBinaryClassifies(t *testing.T) {
 				t.Errorf("timeout sample recorded: %v, want %v", sampled, tc.sample)
 			}
 		})
+	}
+}
+
+// shellCommand returns the execContext that runs script with /bin/sh in
+// place of the command.
+func shellCommand(script string) execContext {
+	return func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "/bin/sh", "-c", script) //nolint:gosec // G204: script is a constant of the test.
 	}
 }
 
