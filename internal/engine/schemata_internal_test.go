@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -299,6 +300,7 @@ func TestFeatureRunBinaryClassifies(t *testing.T) {
 	const long = time.Minute
 	cases := map[string]struct {
 		command execContext
+		wantErr error
 		timeout time.Duration
 		want    mutator.Status
 		missing bool
@@ -313,8 +315,12 @@ func TestFeatureRunBinaryClassifies(t *testing.T) {
 		"panics": {timeout: long, want: mutator.Killed, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 			return exec.CommandContext(ctx, "/bin/sh", "-c", "exit 2")
 		}},
-		"signalled": {timeout: long, want: mutator.Killed, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		// A signal from outside Gremlins gives no result (issue #253).
+		"signalled": {timeout: long, wantErr: errSignaled, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 			return exec.CommandContext(ctx, "/bin/sh", "-c", "kill -KILL $$")
+		}},
+		"terminated": {timeout: long, wantErr: errSignaled, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			return exec.CommandContext(ctx, "/bin/sh", "-c", "kill -TERM $$")
 		}},
 		"times_out": {timeout: time.Second, want: mutator.TimedOut, command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 			return exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30")
@@ -342,8 +348,8 @@ func TestFeatureRunBinaryClassifies(t *testing.T) {
 
 				return
 			}
-			if err != nil || got != tc.want {
-				t.Errorf("runBinary() = %s, %v; want %s", got, err, tc.want)
+			if !errors.Is(err, tc.wantErr) || got != tc.want {
+				t.Errorf("runBinary() = %s, %v; want %s, %v", got, err, tc.want, tc.wantErr)
 			}
 			if sampled := d.schemaTimeouts.samples["p"] > 0; sampled != tc.sample {
 				t.Errorf("timeout sample recorded: %v, want %v", sampled, tc.sample)
