@@ -119,13 +119,19 @@ func TestFeatureCoverageRunRejectsInvalidSuppliedProfile(t *testing.T) {
 			wantErr: coverage.ErrInvalidProfile,
 		},
 		{
-			name:    "empty file",
-			setup:   func(t *testing.T, path string) { t.Helper(); writeFile(t, path, "") },
+			name: "empty file",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				writeFile(t, path, "")
+			},
 			wantErr: coverage.ErrInvalidProfile,
 		},
 		{
-			name:    "no mode line",
-			setup:   func(t *testing.T, path string) { t.Helper(); writeFile(t, path, secret+"\n") },
+			name: "no mode line",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				writeFile(t, path, secret+"\n")
+			},
 			wantErr: coverage.ErrInvalidProfile,
 		},
 		{
