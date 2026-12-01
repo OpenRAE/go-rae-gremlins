@@ -27,6 +27,7 @@ gremlins unleash --tags "tag1,tag2"
 
 1. Gremlins runs the tests of the scanned directory once with a coverage profile. The tests must pass.
    With [`--cross-package`](#cross-package-testing), it runs the tests of all the packages of the module.
+   With [`--coverage-profile`](#coverage-profile), it reads your profile and does not run the tests.
 2. It loads the types of the packages, to select only the mutants that can build.
 3. It finds the mutants and gives each one a [status](#mutant-statuses). See [Coverage](../../coverage.md).
    With [`--test-selection`](#test-selection), it first maps each test to the code that it executes.
@@ -140,6 +141,90 @@ When it is empty, each test records the coverage of its own package only.
 
 ```shell
 gremlins unleash --coverpkg "./internal/...,./pkg/..."
+```
+
+### Coverage profile
+
+:material-flag: `--coverage-profile` · :material-sign-direction: Default: empty
+
+A Go coverage profile that a test run outside Gremlins wrote.
+Gremlins reads this profile and does not do its coverage run.
+Use it when a CI job already runs the tests with a coverage profile.
+On a large test suite, this can save much time.
+
+The flag needs [`--coverage-elapsed`](#coverage-elapsed).
+A relative path starts at the current directory, not at the module.
+
+```shell
+go test -count=1 -coverprofile=coverage.out ./...
+gremlins unleash --coverage-profile=coverage.out --coverage-elapsed=2m30s
+```
+
+Gremlins still downloads the modules and builds the packages before the mutants run.
+It stops with an error when the file does not exist, or when it is not a Go coverage profile.
+The error does not show the contents of the file.
+
+The profile must come from a test run that passed, on the same source.
+These settings of the test run must agree with the settings of Gremlins:
+
+| Gremlins setting | Test run of the profile |
+| --- | --- |
+| The `path` argument | Runs the tests of the packages in `path`. In [integration mode](#integration-mode), runs the tests of all the packages of the module. |
+| [`--cross-package`](#cross-package-testing) | Outside integration mode: runs the tests of all the packages of the module. Without `--coverpkg`, uses `-coverpkg` with the packages in `path`. |
+| [`--integration`](#integration-mode) | Runs the tests of all the packages of the module. |
+| [`--coverpkg`](#cover-packages) | Uses the same `-coverpkg` value. |
+| [`--tags`](#tags) | Uses the same `-tags` value. |
+
+[//]: # (@formatter:off)
+!!! warning
+    Gremlins cannot find a profile that does not agree with the source or with these settings.
+    Such a profile gives incorrect mutant coverage. For example, code that the tests run can show `NOT COVERED`,
+    and code that changed can show the coverage of other code.
+
+[//]: # (@formatter:on)
+
+With [`--test-selection`](#test-selection), Gremlins still runs each test alone to make the test map.
+Integration mode ignores `--test-selection`, so then Gremlins makes no test map.
+The profile does not show which test ran a block, so it cannot replace the test map.
+
+### Coverage elapsed
+
+:material-flag: `--coverage-elapsed` · :material-sign-direction: Default: empty
+
+The time of the test run that wrote the [coverage profile](#coverage-profile).
+Write it as a positive Go duration with a unit, for example `90s` or `2m30s`.
+Gremlins stops with an error when the value is empty with a profile, is not a duration, or is not more than zero.
+It also stops with an error when you set this flag without `--coverage-profile`.
+
+Gremlins uses this time in place of the time of its coverage run.
+Thus it sets the [fallback timeout](#timeout-coefficient) of each test run.
+Before Gremlins measures its own coverage run, it builds the packages and their dependencies into the build cache.
+Thus its time includes almost no build time.
+A time that includes the build time of your test run gives longer timeouts.
+A time that is shorter than the real time can give `TIMED OUT` mutants that the tests detect.
+
+```shell
+gremlins unleash --coverage-profile=coverage.out --coverage-elapsed=90s
+```
+
+### Coverage peak memory
+
+:material-flag: `--coverage-peak-memory` · :material-sign-direction: Default: empty (unknown)
+
+The peak memory of the largest process of the test run that wrote the [coverage profile](#coverage-profile).
+Write it as a positive byte count with an optional binary unit: `K`, `M`, `G`, or `T`.
+Gremlins stops with an error when you set this flag without `--coverage-profile`.
+
+Gremlins uses this value in place of the peak memory of its coverage run.
+Thus it sets the memory limit of each mutant test run. See [Memory budget](#memory-budget).
+When the value is empty, Gremlins does not know the peak memory.
+Then each test run gets the full budget, so only one mutant test runs at a time.
+A value that is smaller than the real peak can give `MEMORY ERROR` mutants.
+
+On Linux, GNU `time -v` shows the peak memory of the largest process as "Maximum resident set size", in kilobytes.
+
+```shell
+gremlins unleash --coverage-profile=coverage.out --coverage-elapsed=90s --coverage-peak-memory=300M
 ```
 
 ### Cross-package testing
@@ -675,6 +760,7 @@ gremlins unleash --threshold-mcover 80
     To tune this flag, see [Workers](workers.md).
 
 The coefficient that multiplies the time of the coverage run to give the fallback timeout of each test run.
+With a [coverage profile](#coverage-profile), the time is the value of [`--coverage-elapsed`](#coverage-elapsed).
 `0` uses the default coefficient of `5`. A negative value is not valid.
 
 Gremlins uses a minimum base time of 1 second before it applies the coefficient, so a very fast coverage run still gives a usable timeout. For example:
@@ -756,6 +842,7 @@ For example, `2G` is 2 GiB. Gremlins rejects other values before it starts the t
 In a cgroup, the available memory is the smaller of the system value and the free memory of the cgroup.
 
 Gremlins gives each mutant test run a memory limit of two times the peak memory of the largest process of the coverage run.
+With a [coverage profile](#coverage-profile), the peak memory is the value of [`--coverage-peak-memory`](#coverage-peak-memory).
 The limit is never larger than the budget.
 Each test run reserves its limit from the budget before it starts.
 When the budget has no free memory, a worker waits until another test run completes.

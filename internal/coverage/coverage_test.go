@@ -36,6 +36,7 @@ import (
 )
 
 const (
+	goModDownload  = "go mod download"
 	allPackages    = "./..."
 	exampleModule  = "example.com"
 	testBuildCache = "/gremlins-test/gocache"
@@ -114,7 +115,7 @@ func TestCoverageRun(t *testing.T) {
 			assertCallerDirKept(t, callerDir, holder, mod.Root)
 
 			want := []string{
-				"go mod download",
+				goModDownload,
 				"go list -buildvcs=false -export -deps -test -tags tag1 tag2 " + tc.wantPath,
 				fmt.Sprintf("go test -tags tag1 tag2 -coverpkg %s -count=1 -cover -coverprofile %v %s",
 					coverpkg, wantFilePath, tc.wantPath),
@@ -177,7 +178,7 @@ func TestFeatureCoverageRunCrossPackageCoversDependents(t *testing.T) {
 			}
 
 			want := []string{
-				"go mod download",
+				goModDownload,
 				"go list -buildvcs=false -export -deps -test " + tc.wantTestPath,
 				fmt.Sprintf("go test%s -count=1 -cover -coverprofile %v %s", tc.wantCoverPkg, wantFilePath, tc.wantTestPath),
 			}

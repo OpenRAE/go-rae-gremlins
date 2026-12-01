@@ -297,7 +297,7 @@ func TestFeatureUnleashReportsCancellation(t *testing.T) {
 	}
 	dir := t.TempDir()
 	goMod := []byte("module example.com/cancel\n\ngo 1.25\n")
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), goMod, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, goModFile), goMod, 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -417,7 +417,7 @@ func TestRegressionUnleashFailsOnUnparsableSource(t *testing.T) {
 	// the mutant discovery reads and parses it.
 	dir := t.TempDir()
 	files := map[string]string{
-		"go.mod":  "module example.com/broken\n\ngo 1.25\n",
+		goModFile: "module example.com/broken\n\ngo 1.25\n",
 		"pass.go": "package broken\n\nfunc Pass(a int) bool { return a > 0 }\n",
 		"pass_test.go": "package broken\n\nimport \"testing\"\n\n" +
 			"func TestPass(t *testing.T) {\n\tif !Pass(1) {\n\t\tt.Fail()\n\t}\n}\n",
@@ -536,7 +536,7 @@ func newUnleashWorkspace(t *testing.T) string {
 		"func TestLess(t *testing.T) {\n" +
 		"\tif !Less(1, 2) {\n\t\tt.Error(\"Less(1, 2) = false\")\n\t}\n}\n"
 	files := map[string]string{
-		filepath.Join(workspaceModule, "go.mod"):             "module example.com/mod\n\ngo 1.21\n",
+		filepath.Join(workspaceModule, goModFile):            "module example.com/mod\n\ngo 1.21\n",
 		filepath.Join(workspaceModule, "pkg", "pkg.go"):      "package pkg\n\nfunc Less(a, b int) bool { return a < b }\n",
 		filepath.Join(workspaceModule, "pkg", "pkg_test.go"): pkgTest,
 	}
@@ -580,7 +580,7 @@ func TestRegressionUnleashCreatesOnlyMutantsThatBuild(t *testing.T) {
 	}
 	dir := t.TempDir()
 	files := map[string]string{
-		"go.mod": "module example.com/built\n\ngo 1.25\n",
+		goModFile: "module example.com/built\n\ngo 1.25\n",
 		"built.go": "package built\n\nconst n uint = 2\n\n" +
 			"func Ops(a, b int, s, t string, x int64, p bool) (int, string, int64, *int) {\n" +
 			"\ta = -a + b\n" + // 6: unary - and binary +
@@ -628,19 +628,7 @@ func TestRegressionUnleashCreatesOnlyMutantsThatBuild(t *testing.T) {
 // report.json in dir, sorted.
 func reportMutants(t *testing.T, dir string) []string {
 	t.Helper()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := root.Close(); err != nil {
-			t.Errorf("closing the report directory: %v", err)
-		}
-	})
-	data, err := root.ReadFile("report.json")
-	if err != nil {
-		t.Fatalf("reading the report: %v", err)
-	}
+	data := reportFile(t, dir)
 	var got struct {
 		Files []struct {
 			Mutations []struct {
@@ -661,6 +649,26 @@ func reportMutants(t *testing.T, dir string) []string {
 	slices.Sort(lines)
 
 	return lines
+}
+
+// reportFile returns the contents of the JSON report report.json in dir.
+func reportFile(t *testing.T, dir string) []byte {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("closing the report directory: %v", err)
+		}
+	})
+	data, err := root.ReadFile("report.json")
+	if err != nil {
+		t.Fatalf("reading the report: %v", err)
+	}
+
+	return data
 }
 
 // TestFeatureUnleashDescartesFlags checks the flags of ADR 0012: the

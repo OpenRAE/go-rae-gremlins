@@ -63,6 +63,7 @@ type Coverage struct {
 	buildTags       string
 	coverPkg        string
 	cacheDir        string
+	supplied        *SuppliedProfile
 	crossPackage    bool
 	integrationMode bool
 }
@@ -125,8 +126,14 @@ func NewWithCmd(
 // This is done to avoid that the download and the build of the dependencies
 // impact the execution time which is later used as timeout for the mutant
 // testing execution.
+// With a supplied profile, Run reads that profile and does not execute the
+// coverage. It still downloads the modules and builds the packages, because
+// the mutant test runs need them.
 // The cancellation of ctx stops the running command.
 func (c *Coverage) Run(ctx context.Context) (Result, error) {
+	if c.supplied != nil {
+		return c.runSupplied(ctx)
+	}
 	log.Infof("Gathering coverage... ")
 	// The go command runs in the module root, so the profile path must not
 	// depend on the directory that resolves it.
@@ -134,11 +141,8 @@ func (c *Coverage) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("impossible to resolve the coverage profile path: %w", err)
 	}
-	if err := c.downloadModules(ctx); err != nil {
-		return Result{}, fmt.Errorf("impossible to download modules: %w", err)
-	}
-	if err := c.buildDependencies(ctx); err != nil {
-		return Result{}, fmt.Errorf("impossible to build the packages: %w", err)
+	if err := c.prepare(ctx); err != nil {
+		return Result{}, err
 	}
 	elapsed, peak, err := c.executeCoverage(ctx, profilePath)
 	if err != nil {
@@ -151,6 +155,35 @@ func (c *Coverage) Run(ctx context.Context) (Result, error) {
 	}
 
 	return Result{Profile: profile, Elapsed: elapsed, Peak: peak}, nil
+}
+
+// runSupplied reads the supplied profile before it starts a go command, so
+// an invalid profile fails fast. The result has the supplied measurements.
+func (c *Coverage) runSupplied(ctx context.Context) (Result, error) {
+	log.Infof("Reading coverage profile %q... ", c.supplied.Path)
+	profile, err := c.readSupplied()
+	if err != nil {
+		return Result{}, err
+	}
+	if err := c.prepare(ctx); err != nil {
+		return Result{}, err
+	}
+	log.Infof("done\n")
+
+	return Result{Profile: profile, Elapsed: c.supplied.Elapsed, Peak: c.supplied.Peak}, nil
+}
+
+// prepare downloads the modules and builds the packages of the test path
+// into the build cache.
+func (c *Coverage) prepare(ctx context.Context) error {
+	if err := c.downloadModules(ctx); err != nil {
+		return fmt.Errorf("impossible to download modules: %w", err)
+	}
+	if err := c.buildDependencies(ctx); err != nil {
+		return fmt.Errorf("impossible to build the packages: %w", err)
+	}
+
+	return nil
 }
 
 func (c *Coverage) profile() (_ Profile, err error) {
@@ -287,6 +320,11 @@ func (c *Coverage) parse(data io.Reader) (Profile, error) {
 	}
 	status := make(Profile)
 	for _, p := range profiles {
+		// An entry of another module has no file in this module. Without
+		// the module prefix, its name could match a file of the module.
+		if !strings.HasPrefix(p.FileName, c.mod.Name+"/") {
+			continue
+		}
 		for _, b := range p.Blocks {
 			if b.Count == 0 {
 				continue

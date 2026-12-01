@@ -45,6 +45,9 @@ const (
 	UnleashOutputKey              = "unleash.output"
 	UnleashTagsKey                = "unleash.tags"
 	UnleashCoverPkgKey            = "unleash.coverpkg"
+	UnleashCoverageProfileKey     = "unleash.coverage-profile"
+	UnleashCoverageElapsedKey     = "unleash.coverage-elapsed"
+	UnleashCoveragePeakMemoryKey  = "unleash.coverage-peak-memory"
 	UnleashWorkersKey             = "unleash.workers"
 	UnleashTestCPUKey             = "unleash.test-cpu"
 	UnleashTimeoutCoefficientKey  = "unleash.timeout-coefficient"
@@ -258,6 +261,7 @@ func Validate() error {
 	sort.Strings(keys)
 
 	var errs []error
+	invalid := make(map[string]bool)
 	for _, k := range keys {
 		v := viper.Get(k)
 		if v == nil {
@@ -268,11 +272,50 @@ func Validate() error {
 			err = bound(k)
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("invalid value for configuration key %q: %w", k, err))
+			invalid[k] = true
+			errs = append(errs, invalidValue(k, err))
 		}
+	}
+	if !invalid[UnleashCoverageProfileKey] && !invalid[UnleashCoverageElapsedKey] &&
+		!invalid[UnleashCoveragePeakMemoryKey] {
+		errs = append(errs, checkCoverageProfile()...)
 	}
 
 	return errors.Join(errs...)
+}
+
+func invalidValue(k string, err error) error {
+	return fmt.Errorf("invalid value for configuration key %q: %w", k, err)
+}
+
+// checkCoverageProfile checks the coverage profile settings together. A
+// profile needs the positive duration of the test run that wrote it. The
+// duration and the peak memory have an effect only with a profile. An empty
+// value is the same as no value.
+func checkCoverageProfile() []error {
+	profile := viper.GetString(UnleashCoverageProfileKey)
+	elapsed := viper.GetString(UnleashCoverageElapsedKey)
+	peak := viper.GetString(UnleashCoveragePeakMemoryKey)
+	needsProfile := fmt.Errorf("it needs %s", UnleashCoverageProfileKey)
+
+	var errs []error
+	if profile == "" {
+		if elapsed != "" {
+			errs = append(errs, invalidValue(UnleashCoverageElapsedKey, needsProfile))
+		}
+		if peak != "" {
+			errs = append(errs, invalidValue(UnleashCoveragePeakMemoryKey, needsProfile))
+		}
+
+		return errs
+	}
+	if d, err := ParseDuration(elapsed); err != nil || d == 0 {
+		errs = append(errs, invalidValue(UnleashCoverageElapsedKey, fmt.Errorf(
+			"%s needs the positive duration of the test run that wrote the profile, such as 2m30s",
+			UnleashCoverageProfileKey)))
+	}
+
+	return errs
 }
 
 // typedKeys returns the value check of each configuration key that has a
@@ -286,6 +329,9 @@ func typedKeys() map[string]func(any) error {
 		UnleashOutputKey:              checkString,
 		UnleashTagsKey:                checkString,
 		UnleashCoverPkgKey:            checkString,
+		UnleashCoverageProfileKey:     checkString,
+		UnleashCoverageElapsedKey:     checkDuration,
+		UnleashCoveragePeakMemoryKey:  checkSize,
 		UnleashWorkersKey:             checkInt,
 		UnleashTestCPUKey:             checkInt,
 		UnleashTimeoutCoefficientKey:  checkInt,
