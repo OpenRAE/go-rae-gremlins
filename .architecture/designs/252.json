@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "issue": 252,
+  "summary": "Add the optional unleash.coverage-profile, unleash.coverage-elapsed, and unleash.coverage-peak-memory settings through the existing flag bindings. configuration.Validate checks the value types and the pairs: a profile needs a positive elapsed duration, and the elapsed duration and the peak need a profile. An empty value is the same as no value. cmd/unleash.go parses the values and gives them to coverage.New with a WithProfile option. With a profile, Coverage.Run reads and parses it before it starts a go command, keeps the module download and the build-cache preparation, and does not run the aggregate go test. It returns the supplied duration as Result.Elapsed and the supplied peak, or zero, as Result.Peak. The existing timeout and memory plans use these values. The memory plan of internal/engine limits its slot count to math.MaxInt32, so a very small supplied peak cannot overflow int on 386. The existing parser reads the profile. A profile must start with a mode line, and entries outside the module are ignored for both profile sources. Package type loading, dependent-package discovery, and the test map keep their functions. The schema, the YAML reference, the command help, and the usage pages document the three settings. docs/development/coverage-profile-input.md records the design.",
+  "changes": [
+    {
+      "package": "cmd"
+    },
+    {
+      "package": "internal/configuration"
+    },
+    {
+      "package": "internal/coverage"
+    },
+    {
+      "package": "internal/engine"
+    }
+  ],
+  "contracts": [
+    "cli",
+    "configuration",
+    "schema"
+  ],
+  "contract_changes": {
+    "cli": "compatible",
+    "configuration": "compatible",
+    "schema": "compatible"
+  },
+  "policies": [],
+  "trust_boundaries": "Gremlins reads one operator-selected regular file with the permissions of the operator. A relative path starts at the invocation directory; the process working directory does not change. Only a Go text profile with a mode line enters the existing parser. Errors give the quoted path and the cause, not the file contents. The profile path goes to no child process, and Gremlins writes no new file. The existing go commands keep their context, working directory, and build cache. The change adds no external destination, privilege, or credential. The development checks stay local or in existing CI and execute no source. The other entries restate the unchanged modeled boundaries.",
+  "conflicts": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}

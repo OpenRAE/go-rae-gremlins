@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/configuration"
 )
@@ -30,6 +31,9 @@ const (
 	// memoryLimitCoefficient multiplies the peak memory of the coverage run
 	// to give the memory limit of each mutant test run.
 	memoryLimitCoefficient = 2
+	// maxSlots is the largest number of slots. It fits in the int of each
+	// supported platform, also 386, so make does not panic on a tiny peak.
+	maxSlots = math.MaxInt32
 )
 
 // memoryPlan divides the memory budget of a run between the mutant test
@@ -54,7 +58,7 @@ func newMemoryPlan(peak uint64, available func() (uint64, error)) (memoryPlan, e
 		limit = peak * memoryLimitCoefficient
 	}
 
-	return memoryPlan{limit: limit, slots: make(chan struct{}, budget/limit)}, nil
+	return memoryPlan{limit: limit, slots: make(chan struct{}, min(budget/limit, maxSlots))}, nil
 }
 
 // memoryBudget returns the configured memory budget. Without one, it

@@ -64,6 +64,9 @@ unleash:
   descartes: false
   tags: ""
   coverpkg: ""
+  coverage-profile: ""
+  coverage-elapsed: ""
+  coverage-peak-memory: ""
   output: ""
   diff: ""
   output-statuses: ""

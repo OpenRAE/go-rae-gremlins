@@ -184,6 +184,9 @@ func bindFlags(t *testing.T, args []string) {
 	fs.Int("timeout-coefficient", 0, "")
 	fs.Int("timeout-safety-margin", 0, "")
 	fs.String("timeout-min", "", "")
+	fs.String("coverage-profile", "", "")
+	fs.String("coverage-elapsed", "", "")
+	fs.String("coverage-peak-memory", "", "")
 	fs.Float64("threshold-efficacy", 0, "")
 	fs.Float64("threshold-mcover", 0, "")
 	fs.StringArray("exclude-files", nil, "")
@@ -197,6 +200,9 @@ func bindFlags(t *testing.T, args []string) {
 		UnleashTimeoutCoefficientKey:  "timeout-coefficient",
 		UnleashTimeoutSafetyMarginKey: "timeout-safety-margin",
 		UnleashTimeoutMinKey:          "timeout-min",
+		UnleashCoverageProfileKey:     "coverage-profile",
+		UnleashCoverageElapsedKey:     "coverage-elapsed",
+		UnleashCoveragePeakMemoryKey:  "coverage-peak-memory",
 		UnleashThresholdEfficacyKey:   "threshold-efficacy",
 		UnleashThresholdMCoverageKey:  "threshold-mcover",
 		UnleashExcludeFiles:           "exclude-files",

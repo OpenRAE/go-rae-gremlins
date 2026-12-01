@@ -56,6 +56,9 @@ const (
 	paramDiff               = "diff"
 	paramBuildTags          = "tags"
 	paramCoverPackages      = "coverpkg"
+	paramCoverageProfile    = "coverage-profile"
+	paramCoverageElapsed    = "coverage-elapsed"
+	paramCoveragePeak       = "coverage-peak-memory"
 	paramDryRun             = "dry-run"
 	paramDescartes          = "descartes"
 	paramOutputStatuses     = "output-statuses"
@@ -257,7 +260,11 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 	}
 
 	buildCache := runBuildCache(workDir)
-	c := coverage.New(workDir, buildCache, mod)
+	covOpts, err := coverageOptions()
+	if err != nil {
+		return report.Results{}, err
+	}
+	c := coverage.New(workDir, buildCache, mod, covOpts...)
 
 	exclude, err := exclusion.New()
 	if err != nil {
@@ -297,6 +304,29 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 	mut := engine.New(mod, codeData, jDealer)
 
 	return mut.Run(ctx)
+}
+
+// coverageOptions returns the coverage option of a supplied profile, or no
+// option when the configuration has no profile. configuration.Validate
+// already checked the values.
+func coverageOptions() ([]coverage.Option, error) {
+	path := configuration.Get[string](configuration.UnleashCoverageProfileKey)
+	if path == "" {
+		return nil, nil
+	}
+	elapsed, err := configuration.ParseDuration(configuration.Get[string](configuration.UnleashCoverageElapsedKey))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", configuration.UnleashCoverageElapsedKey, err)
+	}
+	var peak uint64
+	if s := configuration.Get[string](configuration.UnleashCoveragePeakMemoryKey); s != "" {
+		peak, err = configuration.ParseSize(s)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", configuration.UnleashCoveragePeakMemoryKey, err)
+		}
+	}
+
+	return []coverage.Option{coverage.WithProfile(coverage.SuppliedProfile{Path: path, Elapsed: elapsed, Peak: peak})}, nil
 }
 
 // selectionOptions returns the executor dealer options of cross-package
@@ -406,6 +436,19 @@ func unleashFlags() []*flags.Flag {
 		{
 			Name: paramCoverPackages, CfgKey: configuration.UnleashCoverPkgKey, DefaultV: "",
 			Usage: "a comma-separated list of package patterns",
+		},
+		{
+			Name: paramCoverageProfile, CfgKey: configuration.UnleashCoverageProfileKey, DefaultV: "",
+			Usage: "read this Go coverage profile and do not run the coverage tests (needs --coverage-elapsed)",
+		},
+		{
+			Name: paramCoverageElapsed, CfgKey: configuration.UnleashCoverageElapsedKey, DefaultV: "",
+			Usage: "the time of the test run that wrote --coverage-profile, such as 2m30s",
+		},
+		{
+			Name: paramCoveragePeak, CfgKey: configuration.UnleashCoveragePeakMemoryKey, DefaultV: "",
+			Usage: "the peak memory of the test run that wrote --coverage-profile, such as 300M " +
+				"(default: unknown, so one mutant test run at a time)",
 		},
 		{
 			Name: paramDiff, CfgKey: configuration.UnleashDiffRef, Shorthand: "D", DefaultV: "",

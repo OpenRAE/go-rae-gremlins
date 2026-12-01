@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,11 @@ func TestFeatureNewMemoryPlanDividesTheBudget(t *testing.T) {
 		},
 		"the default budget is at most half of the available memory": {
 			available: 1024 * mib, peak: 128 * mib, wantLimit: 256 * mib, wantSlots: 2,
+		},
+		// A supplied peak can be very small (issue #252). The slot count must
+		// fit in the int of each supported platform, also 386.
+		"a tiny peak gives at most math.MaxInt32 slots": {
+			budget: "4G", peak: 1, wantLimit: 2, wantSlots: math.MaxInt32,
 		},
 	}
 	for name, tc := range testCases {

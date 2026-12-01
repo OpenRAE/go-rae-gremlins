@@ -5,6 +5,8 @@ This page explains how Gremlins uses the coverage of the tests to select the mut
 ## Covered mutants
 
 Before it tests the mutants, Gremlins runs the tests of the module once with a Go coverage profile.
+With [`--coverage-profile`](commands/unleash/index.md#coverage-profile), Gremlins reads a profile that you give and
+does not run the tests.
 Gremlins tests only the mutants in code that the tests ran.
 A test cannot detect a change in code that it does not run, so the test of such a mutant gives no information.
 Gremlins reports these mutants as `NOT COVERED` and does not test them.

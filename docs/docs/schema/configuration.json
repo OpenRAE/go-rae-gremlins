@@ -67,6 +67,35 @@
             "./internal/log,./pkg/..."
           ]
         },
+        "coverage-profile": {
+          "title": "Coverage profile",
+          "description": "A Go coverage profile that a test run outside Gremlins wrote. Gremlins reads it and does not run the coverage tests. It needs coverage-elapsed. Empty runs the coverage tests",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "coverage.out"
+          ]
+        },
+        "coverage-elapsed": {
+          "title": "Coverage elapsed",
+          "description": "The time of the test run that wrote coverage-profile, as a positive Go duration such as 2m30s. The mutant timeouts use it. It needs coverage-profile",
+          "type": "string",
+          "default": "",
+          "pattern": "^((([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+)?$",
+          "examples": [
+            "2m30s"
+          ]
+        },
+        "coverage-peak-memory": {
+          "title": "Coverage peak memory",
+          "description": "The peak memory of the largest process of the test run that wrote coverage-profile, as a positive byte count with an optional K, M, G, or T binary unit. The mutant memory limit uses it. Empty means unknown: each mutant test run gets the full memory budget, so one runs at a time. It needs coverage-profile",
+          "type": "string",
+          "default": "",
+          "pattern": "^(0*[1-9][0-9]*[KMGT]?)?$",
+          "examples": [
+            "300M"
+          ]
+        },
         "diff": {
           "title": "Diff",
           "description": "A Git branch or commit. Gremlins tests only the mutants in the code that changed since the merge base of this reference. Empty tests all the covered mutants",

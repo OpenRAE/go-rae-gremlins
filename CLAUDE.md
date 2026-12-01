@@ -124,6 +124,9 @@ make clean
 - Determines which mutations are covered by tests
 - Only covered mutations are tested (tests cannot catch uncovered
   mutations)
+- `--coverage-profile` gives a profile in place of the coverage run
+  (`supplied.go`). See
+  [the design note](docs/development/coverage-profile-input.md)
 
 **Executor (`internal/engine/executor.go`)**
 
