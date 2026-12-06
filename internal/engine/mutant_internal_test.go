@@ -503,3 +503,18 @@ func TestFeatureExtremeSnippetShowsTheAddedReturn(t *testing.T) {
 		t.Errorf("OrigSnippet() = %q, want the first body statement", got)
 	}
 }
+
+// TestFeatureMutantEndPositionIsPastTheOperator checks that a mutant spans its
+// whole operator, so a two-character one ends two columns after it starts.
+func TestFeatureMutantEndPositionIsPastTheOperator(t *testing.T) {
+	t.Parallel()
+
+	src := parseSource(t, sourceFileName, "package main\n\nvar a = 1 >= 2\n")
+	m := builtins.newMutant(src, "example.com/test", operatorsOf(t, src, token.GEQ)[0], mutator.ConditionalsBoundary)
+
+	got := []string{m.Position().String(), m.EndPosition().String()}
+	want := []string{"sourceFile.go:3:11", "sourceFile.go:3:13"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("start and end mismatch (-want +got):\n%s", diff)
+	}
+}

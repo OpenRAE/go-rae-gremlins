@@ -35,6 +35,7 @@ type NodeToken struct {
 	fn      *funcCandidate
 	owner   *ast.FuncDecl
 	TokPos  token.Pos
+	TokEnd  token.Pos
 	// facts are the operand facts of the operator from its types.
 	facts typeinfo.Fact
 	// continuable reports whether a continue statement with the label of
@@ -89,6 +90,7 @@ func NewTokenNode(n ast.Node) (*NodeToken, bool) {
 		tok:     tok,
 		operand: operand,
 		TokPos:  pos,
+		TokEnd:  pos + token.Pos(len(tok.String())),
 	}, true
 }
 

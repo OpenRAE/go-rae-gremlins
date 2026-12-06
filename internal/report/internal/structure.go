@@ -48,6 +48,8 @@ type Mutation struct {
 	EquivalentReason string `json:"equivalent_reason,omitempty"`
 	Line             int    `json:"line"`
 	Column           int    `json:"column"`
+	EndLine          int    `json:"end_line"`
+	EndColumn        int    `json:"end_column"`
 }
 
 // MutatorType contains the list of all supported mutator types.

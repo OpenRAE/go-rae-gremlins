@@ -151,6 +151,11 @@ func (m *mutant) Position() token.Position {
 	return m.src.set.Position(m.node.TokPos)
 }
 
+// EndPosition returns the token.Position where the operator ends.
+func (m *mutant) EndPosition() token.Position {
+	return m.src.set.Position(m.node.TokEnd)
+}
+
 // Pos returns the token.Pos of the operator.
 func (m *mutant) Pos() token.Pos {
 	return m.node.TokPos
