@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -417,5 +418,173 @@ func TestFeatureDiscardGivesNewCopy(t *testing.T) {
 	}
 	if err := dealer.Discard("unknown"); err != nil {
 		t.Errorf("Discard(unknown) error = %v, want nil", err)
+	}
+}
+
+func TestRegressionSkipsGitignoredAndGitMetadata(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("git not available: %v", err)
+	}
+	isolateGitEnv(t)
+
+	repo := t.TempDir()
+	writeTestFile(t, filepath.Join(repo, ".gitignore"), ".local/\n*.log\n!keep.log\n")
+	writeTestFile(t, filepath.Join(repo, "go.mod"), "module example.com/repro\n\ngo 1.26\n")
+	writeTestFile(t, filepath.Join(repo, "main.go"), "package main\n")
+	writeTestFile(t, filepath.Join(repo, "deleted.go"), "package main\n")
+	writeTestFile(t, filepath.Join(repo, "sub", ".gitignore"), "*.tmp\n")
+
+	runGitIn(t, repo, "init", "--quiet")
+	runGitIn(t, repo, "add", ".gitignore", "go.mod", "main.go", "deleted.go", filepath.Join("sub", ".gitignore"))
+	runGitIn(t, repo, "commit", "--quiet", "-m", "init")
+
+	if err := os.Remove(filepath.Join(repo, "deleted.go")); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(repo, "untracked.go"), "package main\n")
+	writeTestFile(t, filepath.Join(repo, "keep.log"), "keep\n")
+	writeTestFile(t, filepath.Join(repo, "ignored.log"), "ignored\n")
+	writeTestFile(t, filepath.Join(repo, ".local", "cache.bin"), "large-ignored-cache")
+	writeTestFile(t, filepath.Join(repo, "sub", "pkg.go"), "package sub\n")
+	writeTestFile(t, filepath.Join(repo, "sub", "scratch.tmp"), "scratch\n")
+	if err := os.Symlink("main.go", filepath.Join(repo, "link.go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	dealer := workdir.NewCachedDealer(t.TempDir(), repo)
+	defer dealer.Clean()
+
+	dstDir, err := dealer.Get("worker-1")
+	if err != nil {
+		t.Fatalf("Get() error = %v, want nil", err)
+	}
+
+	wantCopied := []string{
+		".gitignore",
+		"go.mod",
+		"main.go",
+		"untracked.go",
+		"keep.log",
+		filepath.Join("sub", ".gitignore"),
+		filepath.Join("sub", "pkg.go"),
+	}
+	for _, rel := range wantCopied {
+		srcInfo, err := os.Lstat(filepath.Join(repo, rel))
+		if err != nil {
+			t.Fatalf("Lstat source %s: %v", rel, err)
+		}
+		dstInfo, err := os.Lstat(filepath.Join(dstDir, rel))
+		if err != nil {
+			t.Errorf("copied file %s missing: %v", rel, err)
+
+			continue
+		}
+		if os.SameFile(srcInfo, dstInfo) {
+			t.Errorf("copied file %s shares inode with source", rel)
+		}
+		if dstInfo.Mode() != srcInfo.Mode() {
+			t.Errorf("copied file %s mode = %v, want %v", rel, dstInfo.Mode(), srcInfo.Mode())
+		}
+	}
+
+	wantSkipped := []string{
+		".git",
+		".local",
+		filepath.Join(".local", "cache.bin"),
+		"ignored.log",
+		filepath.Join("sub", "scratch.tmp"),
+		"deleted.go",
+		"link.go",
+	}
+	for _, rel := range wantSkipped {
+		if _, err := os.Lstat(filepath.Join(dstDir, rel)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("skipped path %s exists in workdir (err = %v), want %v", rel, err, fs.ErrNotExist)
+		}
+	}
+}
+
+func TestFeatureCopiesGitignoredSubdirModule(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("git not available: %v", err)
+	}
+	isolateGitEnv(t)
+
+	repo := t.TempDir()
+	writeTestFile(t, filepath.Join(repo, ".gitignore"), "ignored_mod/\n")
+	runGitIn(t, repo, "init", "--quiet")
+	runGitIn(t, repo, "add", ".gitignore")
+	runGitIn(t, repo, "commit", "--quiet", "-m", "init")
+
+	modDir := filepath.Join(repo, "ignored_mod", "mod")
+	writeTestFile(t, filepath.Join(modDir, "go.mod"), "module example.com/ignoredmod\n\ngo 1.26\n")
+	writeTestFile(t, filepath.Join(modDir, "main.go"), "package main\n")
+
+	dealer := workdir.NewCachedDealer(t.TempDir(), modDir)
+	defer dealer.Clean()
+
+	dstDir, err := dealer.Get("worker-1")
+	if err != nil {
+		t.Fatalf("Get() error = %v, want nil", err)
+	}
+	for _, rel := range []string{"go.mod", "main.go"} {
+		if _, err := os.Lstat(filepath.Join(dstDir, rel)); err != nil {
+			t.Errorf("copied file %s missing: %v", rel, err)
+		}
+	}
+}
+
+func TestRegressionFallbackWalkSkipsGitDirectory(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	srcDir := t.TempDir()
+	writeTestFile(t, filepath.Join(srcDir, "main.go"), "package main\n")
+	writeTestFile(t, filepath.Join(srcDir, ".git", "config"), "[core]\n")
+
+	dealer := workdir.NewCachedDealer(t.TempDir(), srcDir)
+	defer dealer.Clean()
+
+	dstDir, err := dealer.Get("worker-1")
+	if err != nil {
+		t.Fatalf("Get() error = %v, want nil", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dstDir, "main.go")); err != nil {
+		t.Errorf("copied file main.go missing: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dstDir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("copied .git directory (err = %v), want %v", err, fs.ErrNotExist)
+	}
+}
+
+func isolateGitEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func runGitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...) //nolint:gosec // Test helper running fixed git setup commands.
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, out)
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

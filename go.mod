@@ -2,7 +2,7 @@ module github.com/OpenRAE/go-rae-gremlins
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/MakeNowJust/heredoc v1.0.0
