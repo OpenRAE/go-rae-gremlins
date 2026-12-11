@@ -18,12 +18,16 @@
 package workdir
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/log"
@@ -51,10 +55,14 @@ type Dealer interface {
 // Gremlins not to work in the actual source directory messing up
 // with the source code files.
 type CachedDealer struct {
-	mutex   *sync.RWMutex
-	cache   map[string]string
-	workDir string
-	srcDir  string
+	mutex     *sync.RWMutex
+	cache     map[string]string
+	filesErr  error
+	workDir   string
+	srcDir    string
+	files     []string
+	filesOnce sync.Once
+	useGit    bool
 }
 
 // NewCachedDealer instantiates a new Dealer that keeps a cache of the
@@ -83,8 +91,11 @@ func (cd *CachedDealer) Get(idf string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = filepath.Walk(cd.srcDir, cd.copyTo(dstDir))
-	if err != nil {
+	if err := cd.copySource(dstDir); err != nil {
+		if rmErr := os.RemoveAll(dstDir); rmErr != nil {
+			return "", errors.Join(err, fmt.Errorf("remove partial workdir: %w", rmErr))
+		}
+
 		return "", err
 	}
 
@@ -141,6 +152,20 @@ func (cd *CachedDealer) setCache(idf, folder string) {
 	cd.cache[idf] = folder
 }
 
+func (cd *CachedDealer) copySource(dstDir string) error {
+	cd.filesOnce.Do(func() {
+		cd.files, cd.useGit, cd.filesErr = gitSourceFiles(cd.srcDir)
+	})
+	if cd.filesErr != nil {
+		return cd.filesErr
+	}
+	if cd.useGit {
+		return copyGitFiles(cd.srcDir, dstDir, cd.files)
+	}
+
+	return filepath.Walk(cd.srcDir, cd.copyTo(dstDir))
+}
+
 func (cd *CachedDealer) copyTo(dstDir string) func(srcPath string, info fs.FileInfo, err error) error {
 	return func(srcPath string, info fs.FileInfo, err error) error {
 		if err != nil {
@@ -153,10 +178,113 @@ func (cd *CachedDealer) copyTo(dstDir string) func(srcPath string, info fs.FileI
 		if relPath == "." {
 			return nil
 		}
+		if info.Name() == ".git" {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+
+			return nil
+		}
 		dstPath := filepath.Join(dstDir, relPath)
 
 		return copyPath(srcPath, dstPath, info)
 	}
+}
+
+func gitSourceFiles(srcDir string) ([]string, bool, error) {
+	if !isGitWorkTree(srcDir) || isGitIgnored(srcDir) {
+		return nil, false, nil
+	}
+	out, err := gitOutput(srcDir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, false, fmt.Errorf("list git files in %s: %w", srcDir, err)
+	}
+
+	return parseNullPaths(out), true, nil
+}
+
+func isGitWorkTree(srcDir string) bool {
+	out, err := gitOutput(srcDir, "rev-parse", "--is-inside-work-tree")
+
+	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
+func isGitIgnored(srcDir string) bool {
+	_, err := gitOutput(srcDir, "check-ignore", "-q", ".")
+
+	return err == nil
+}
+
+func gitOutput(dir string, args ...string) ([]byte, error) {
+	fixed := append([]string{"-C", dir, "--no-pager", "-c", "core.fsmonitor=false"}, args...)
+	//nolint:gosec // Fixed read-only git subcommands on operator-selected module root.
+	cmd := exec.CommandContext(context.Background(), "git", fixed...)
+
+	return cmd.Output()
+}
+
+func parseNullPaths(out []byte) []string {
+	var files []string
+	for raw := range bytes.SplitSeq(out, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		rel := filepath.FromSlash(string(raw))
+		if !filepath.IsLocal(rel) || rel == "." {
+			continue
+		}
+		files = append(files, rel)
+	}
+
+	return files
+}
+
+func copyGitFiles(srcDir, dstDir string, files []string) error {
+	createdDirs := map[string]struct{}{".": {}}
+	for _, rel := range files {
+		srcPath := filepath.Join(srcDir, rel)
+		info, err := os.Lstat(srcPath)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := ensureParentDirs(srcDir, dstDir, filepath.Dir(rel), createdDirs); err != nil {
+			return err
+		}
+		dstPath := filepath.Join(dstDir, rel)
+		if err := doCopy(srcPath, dstPath, info.Mode()); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func ensureParentDirs(srcDir, dstDir, relDir string, created map[string]struct{}) error {
+	if _, ok := created[relDir]; ok {
+		return nil
+	}
+	if err := ensureParentDirs(srcDir, dstDir, filepath.Dir(relDir), created); err != nil {
+		return err
+	}
+	srcPath := filepath.Join(srcDir, relDir)
+	info, err := os.Stat(srcPath)
+	if err != nil {
+		return err
+	}
+	dstPath := filepath.Join(dstDir, relDir)
+	if err := os.Mkdir(dstPath, info.Mode().Perm()); err != nil && !os.IsExist(err) {
+		return err
+	}
+	created[relDir] = struct{}{}
+
+	return nil
 }
 
 func copyPath(srcPath, dstPath string, info fs.FileInfo) error {
