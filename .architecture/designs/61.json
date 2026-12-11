@@ -1,7 +1,7 @@
 {
   "version": 1,
   "issue": 61,
-  "summary": "Skip gitignored files and .git directories when workdir.CachedDealer copies the source directory into a worker directory. When srcDir is inside a Git work tree and not itself ignored by an enclosing repository, CachedDealer queries git ls-files -z --cached --others --exclude-standard and copies only tracked and non-ignored untracked regular files, preserving parent directory modes and skipping deleted working-tree entries. When srcDir is not in a Git work tree, is ignored by an enclosing repository, or git is unavailable, CachedDealer falls back to walking srcDir while skipping .git directories. The package keeps its single internal/log import and empty test imports. No dependency, CLI flag, configuration key, JSON report field, or exit code changes.",
+  "summary": "Skip gitignored files and .git metadata when workdir.CachedDealer copies the source directory into a worker directory. When srcDir is inside a Git work tree and not itself ignored by an enclosing repository, CachedDealer queries git ls-files -z --cached --others --exclude-standard and copies only tracked and non-ignored untracked regular files, preserving parent directory modes and skipping deleted working-tree entries. When srcDir is not in a Git work tree, is ignored by an enclosing repository, or git is unavailable, CachedDealer falls back to walking srcDir while skipping .git directories. Bump the Go toolchain in go.mod, mise.toml, and .ground-control.yaml from go1.26.11 to go1.26.12 to resolve GO-2026-7052 in net/http while remaining compatible with the pinned golangci-lint build Go version. The package keeps its single internal/log import and empty test imports. No dependency, CLI flag, configuration key, JSON report field, or exit code changes.",
   "changes": [
     {
       "package": "internal/engine/workdir",
@@ -12,6 +12,10 @@
     }
   ],
   "contracts": [],
+  "policies": [
+    "lint_version",
+    "workflow"
+  ],
   "trust_boundaries": "The change adds no network access, external destination, or privilege boundary. CachedDealer runs fixed read-only git commands (rev-parse, check-ignore, ls-files) with -C srcDir and core.fsmonitor=false to list source files before copying regular files within srcDir into the temporary work directory. The trust_changes entries restate the model's existing development_checks, delivery_finalization, merge_queue_policy, and transport_verification boundaries.",
   "conflicts": [],
   "trust_changes": {

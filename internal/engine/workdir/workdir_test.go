@@ -503,7 +503,7 @@ func TestRegressionSkipsGitignoredAndGitMetadata(t *testing.T) {
 	}
 }
 
-func TestRegressionCopiesGitignoredSubdirModule(t *testing.T) {
+func TestFeatureCopiesGitignoredSubdirModule(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skipf("git not available: %v", err)
 	}
