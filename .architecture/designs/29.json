@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "issue": 29,
+  "summary": "Add optional repeatable include-files and include-functions Go regex filters within the existing directory target. OR expressions within each list and intersect the lists with existing exclusions. The engine filters discovery before mutant construction, using physical file names and named declaration ownership, including method receiver normalization and nested closures. Preserve whole-file directive validation, package facts, coverage and test scope, diff/status precedence, execution, schemata, report shape, cache meaning, and exit codes. See docs/development/mutation-targets.md and docs/development/mutation-targets-preflight.md for the contract and guardrails. No new package, dependency, or model change.",
+  "changes": [
+    { "package": "cmd" },
+    { "package": "internal/configuration" },
+    { "package": "internal/engine" }
+  ],
+  "contracts": ["cli", "configuration", "schema"],
+  "contract_changes": {
+    "cli": "compatible",
+    "configuration": "compatible",
+    "schema": "compatible"
+  },
+  "policies": [],
+  "trust_boundaries": "Selector values are non-secret configuration data. Existing Viper shape validation precedes engine-owned Go regex compilation, before any target test executes. Matching uses already discovered physical paths and parsed AST ownership; expressions are never paths to open or options passed to Git, Go, a shell, or a test binary. Existing target tests still execute with the operator's permissions, including coverage in dry-run mode. Existing workdir, process, cache, report, and optional schemata-retention boundaries stay intact. The bounded runner already forwards GREMLINS_* values as env arguments and rejects URL userinfo; this change adds no forwarding rule or credential. No new transfer, provider, persistence format, or destination is introduced. Static development checks execute no scanned source. The declarations below retain all modeled boundaries.",
+  "conflicts": [],
+  "trust_changes": {
+    "development_checks": {
+      "destinations": ["local", "existing-ci"],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": ["existing-ci", "github-api", "ground-control-release", "npm-registry"],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": ["existing-ci", "github-api"],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": ["existing-ci", "ground-control-release", "npm-registry"],
+      "network": true,
+      "execute_source": true
+    }
+  }
+}

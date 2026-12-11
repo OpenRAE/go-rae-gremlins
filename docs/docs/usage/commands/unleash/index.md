@@ -436,6 +436,65 @@ Enables or disables the [EXTREME_ZERO](../../mutations/extreme_zero.md) mutation
 gremlins unleash --extreme-zero
 ```
 
+### Include files
+
+:material-flag: `--include-files` · :material-sign-direction: Default: empty
+
+A Go regular expression. Gremlins finds mutants only in files whose path matches it.
+The path uses `/` and is relative to the scanned directory, without a leading `./`.
+For a directory filter, use the `path` argument or an expression such as `^internal/engine/`.
+[`--exclude-files`](#exclude-files) and the standard test, `testdata`, `vendor`, hidden-name, and nested-module exclusions still win.
+
+```shell
+gremlins unleash --include-files '^store/cache\.go$'
+```
+
+Use the flag more than once to match any of several expressions.
+Do not separate expressions with commas, because commas are part of Go regular expressions.
+
+```shell
+gremlins unleash --include-files '^store/' --include-files '^cmd/unleash\.go$'
+```
+
+In `GREMLINS_UNLEASH_INCLUDE_FILES`, separate expressions with spaces.
+Use the flag or `.gremlins.yaml` when an expression contains whitespace.
+An empty expression or an expression that does not compile stops the run before coverage with exit code 1.
+
+Non-matching files have no mutants, so the [thresholds](#threshold-efficacy) score only the selected mutants.
+When no mutant matches, Gremlins checks no threshold and writes no new [output file](#output).
+Coverage, package type loading, [test selection](#test-selection), and [cross-package testing](#cross-package-testing) still use their normal package scope.
+
+### Include functions
+
+:material-flag: `--include-functions` · :material-sign-direction: Default: empty
+
+A Go regular expression. Gremlins finds mutants only in functions and methods whose name matches it.
+Names are case-sensitive. A free function uses `Name`, including each `init` declaration.
+A method uses `Type.Name`, where `Type` is the base receiver type name without `*` or type parameters.
+For example, `func (c *Cache[K, V]) Get()` has the name `Cache.Get`.
+
+```shell
+gremlins unleash --include-files '^store/cache\.go$' --include-functions '^Cache\.Get$'
+```
+
+Use the flag more than once to match any of several expressions.
+When you combine `--include-files` and `--include-functions`, a mutant must match both filters.
+
+```shell
+gremlins unleash --include-functions '^Parse$' --include-functions '^Cache\.(Get|Put)$'
+```
+
+A selected function includes its body, its nested anonymous functions, and its [Descartes](#descartes) function mutants.
+Anonymous functions have no separate target name.
+When this filter is set, Gremlins skips package-level variable initializers and declarations without a body.
+Gremlins still checks all `//gremlins:` directives in each retained file.
+[`--diff`](#diff) still marks mutants outside the changed lines as `SKIPPED`.
+
+In `GREMLINS_UNLEASH_INCLUDE_FUNCTIONS`, separate expressions with spaces.
+An empty expression or an expression that does not compile stops the run before coverage with exit code 1.
+The [thresholds](#threshold-efficacy) score only the selected mutants.
+When no mutant matches, Gremlins checks no threshold and writes no new [output file](#output).
+
 ### Increment decrement
 
 :material-flag: `--increment-decrement` · :material-sign-direction: Default: `true`

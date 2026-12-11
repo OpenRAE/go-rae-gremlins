@@ -19,6 +19,7 @@ package engine
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/typeinfo"
 )
@@ -32,6 +33,7 @@ type NodeToken struct {
 	tok     *token.Token
 	operand *ast.Expr
 	fn      *funcCandidate
+	owner   *ast.FuncDecl
 	TokPos  token.Pos
 	// facts are the operand facts of the operator from its types.
 	facts typeinfo.Fact
@@ -108,7 +110,7 @@ func (n *NodeToken) SetTok(t token.Token) {
 // newFuncToken returns the function candidate of decl in a file where the
 // names pkg hide predeclared identifiers.
 func newFuncToken(decl *ast.FuncDecl, pkg pkgNames) *NodeToken {
-	return &NodeToken{fn: newFuncCandidate(decl, pkg), TokPos: decl.Pos()}
+	return &NodeToken{fn: newFuncCandidate(decl, pkg), owner: decl, TokPos: decl.Pos()}
 }
 
 // coverPos returns the position that the coverage profile must show to cover
@@ -155,32 +157,60 @@ func inspectTokens(root ast.Node, scope fileScope, fn func(*NodeToken) bool) boo
 	constraints := make(map[ast.Expr]struct{})
 	stopped := false
 	ast.PreorderStack(root, nil, func(n ast.Node, stack []ast.Node) bool {
-		if stopped {
+		if stopped || isConstraintExpr(constraints, n) {
 			return false
 		}
-		if e, ok := n.(ast.Expr); ok {
-			if _, skip := constraints[e]; skip {
-				return false
-			}
-		}
 		addConstraints(constraints, n)
-		t, ok := NewTokenNode(n)
-		if decl, isFunc := n.(*ast.FuncDecl); isFunc && decl.Body != nil {
-			t, ok = newFuncToken(decl, scope.pkg), true
+		if t, ok := candidateToken(n, stack, scope); ok {
+			stopped = !fn(t)
 		}
-		if !ok {
-			return true
-		}
-		t.facts = scope.facts[t.TokPos]
-		if b, isBranch := n.(*ast.BranchStmt); isBranch && b.Tok == token.BREAK {
-			t.continuable = continueValid(b, stack)
-		}
-		stopped = !fn(t)
 
 		return !stopped
 	})
 
 	return !stopped
+}
+
+func isConstraintExpr(constraints map[ast.Expr]struct{}, n ast.Node) bool {
+	e, ok := n.(ast.Expr)
+	if !ok {
+		return false
+	}
+	_, skip := constraints[e]
+
+	return skip
+}
+
+func candidateToken(n ast.Node, stack []ast.Node, scope fileScope) (*NodeToken, bool) {
+	if decl, isFunc := n.(*ast.FuncDecl); isFunc && decl.Body != nil {
+		t := newFuncToken(decl, scope.pkg)
+		t.facts = scope.facts[t.TokPos]
+
+		return t, true
+	}
+	t, ok := NewTokenNode(n)
+	if !ok {
+		return nil, false
+	}
+	t.owner = owningFunc(stack)
+	t.facts = scope.facts[t.TokPos]
+	if b, isBranch := n.(*ast.BranchStmt); isBranch && b.Tok == token.BREAK {
+		t.continuable = continueValid(b, stack)
+	}
+
+	return t, true
+}
+
+// owningFunc returns the function declaration whose body contains the node at
+// the top of stack, or nil outside a function body.
+func owningFunc(stack []ast.Node) *ast.FuncDecl {
+	for _, ancestor := range stack {
+		if fn, ok := ancestor.(*ast.FuncDecl); ok && slices.Contains(stack, ast.Node(fn.Body)) {
+			return fn
+		}
+	}
+
+	return nil
 }
 
 // continueValid reports whether a continue statement with the label of the

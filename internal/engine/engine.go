@@ -71,6 +71,7 @@ type CodeData struct {
 	Tests     TestProfiles
 	Diff      diff.Diff
 	Exclusion exclusion.Rules
+	Targets   Targets
 	// Facts are the operand facts of the module. The specs use them to
 	// select only the operators whose mutants can build.
 	Facts typeinfo.Facts
@@ -167,7 +168,7 @@ func (mu *Engine) discover(ctx context.Context) error {
 		}
 
 		isGoCode := filepath.Ext(walkPath) == ".go" && !strings.HasSuffix(walkPath, "_test.go") && !goIgnored(d.Name())
-		if !isGoCode || mu.codeData.Exclusion.IsFileExcluded(walkPath) {
+		if !isGoCode || mu.codeData.Exclusion.IsFileExcluded(walkPath) || !mu.codeData.Targets.MatchFile(walkPath) {
 			return nil
 		}
 
@@ -231,10 +232,14 @@ func (mu *Engine) runOnFile(ctx context.Context, fileName string) error {
 	// Collect all the mutants of the file before the first one is sent. A
 	// running mutant changes the shared AST, so the discovery must not read
 	// the AST after that.
+	selected := mu.codeData.Targets.selectedDecls(file)
 	var mutants []*mutant
 	inspectTokens(file, scope, func(n *NodeToken) bool {
 		if ctx.Err() != nil {
 			return false
+		}
+		if !selected.includes(n) {
+			return true
 		}
 		mutants = append(mutants, mu.findMutations(sf, n)...)
 

@@ -59,6 +59,8 @@ const (
 	UnleashTestSelectionKey       = "unleash.test-selection"
 	UnleashCrossPackageKey        = "unleash.cross-package"
 	UnleashExcludeFiles           = "unleash.exclude-files"
+	UnleashIncludeFilesKey        = "unleash.include-files"
+	UnleashIncludeFunctionsKey    = "unleash.include-functions"
 	UnleashDiffRef                = "unleash.diff"
 	UnleashThresholdEfficacyKey   = "unleash.threshold.efficacy"
 	UnleashThresholdMCoverageKey  = "unleash.threshold.mutant-coverage"
@@ -343,6 +345,8 @@ func typedKeys() map[string]func(any) error {
 		UnleashTestSelectionKey:       checkBool,
 		UnleashCrossPackageKey:        checkBool,
 		UnleashExcludeFiles:           checkStringSlice,
+		UnleashIncludeFilesKey:        checkStringSlice,
+		UnleashIncludeFunctionsKey:    checkStringSlice,
 		UnleashDiffRef:                checkString,
 		UnleashThresholdEfficacyKey:   checkFloat,
 		UnleashThresholdMCoverageKey:  checkFloat,

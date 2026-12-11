@@ -120,6 +120,38 @@
             ]
           ]
         },
+        "include-files": {
+          "title": "Include files",
+          "description": "Go regular expressions. Gremlins finds mutants only in files whose slash-separated path relative to the scanned directory matches at least one expression. Exclusions still apply. Empty includes all non-test Go files",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "examples": [
+            [
+              "^internal/engine/",
+              "^store/cache\\.go$"
+            ]
+          ]
+        },
+        "include-functions": {
+          "title": "Include functions",
+          "description": "Go regular expressions. Gremlins finds mutants only in functions (Name) or methods (Type.Name) whose name matches at least one expression. Empty includes all functions, methods, and package-level code",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "examples": [
+            [
+              "^Run$",
+              "^Cache\\.Get$"
+            ]
+          ]
+        },
         "output": {
           "title": "Output",
           "description": "The output file for machine readable results",

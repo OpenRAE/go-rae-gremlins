@@ -31,13 +31,15 @@ import (
 )
 
 const (
-	envDryRun   = "GREMLINS_UNLEASH_DRY_RUN"
-	envWorkers  = "GREMLINS_UNLEASH_WORKERS"
-	envEfficacy = "GREMLINS_UNLEASH_THRESHOLD_EFFICACY"
-	envExcludes = "GREMLINS_UNLEASH_EXCLUDE_FILES"
-	trueValue   = "true"
-	badBool     = "maybe"
-	badInt      = "four"
+	envDryRun       = "GREMLINS_UNLEASH_DRY_RUN"
+	envWorkers      = "GREMLINS_UNLEASH_WORKERS"
+	envEfficacy     = "GREMLINS_UNLEASH_THRESHOLD_EFFICACY"
+	envExcludes     = "GREMLINS_UNLEASH_EXCLUDE_FILES"
+	envIncludeFiles = "GREMLINS_UNLEASH_INCLUDE_FILES"
+	envIncludeFuncs = "GREMLINS_UNLEASH_INCLUDE_FUNCTIONS"
+	trueValue       = "true"
+	badBool         = "maybe"
+	badInt          = "four"
 )
 
 const precedenceConfig = `unleash:
@@ -46,6 +48,12 @@ const precedenceConfig = `unleash:
   exclude-files:
     - file-a
     - file-b
+  include-files:
+    - inc-file-a
+    - inc-file-b
+  include-functions:
+    - FuncA
+    - TypeB.Method
   threshold:
     efficacy: 50
 `
@@ -86,6 +94,8 @@ func TestFeatureGetConvertsEnvironmentValues(t *testing.T) {
 	t.Setenv(envWorkers, "4")
 	t.Setenv(envEfficacy, "90")
 	t.Setenv(envExcludes, "a_test.go b_test.go")
+	t.Setenv(envIncludeFiles, "pkg/a.go pkg/b{1,2}.go")
+	t.Setenv(envIncludeFuncs, `^Foo$ ["json"]`)
 
 	if got := Get[bool](UnleashDryRunKey); got != true {
 		t.Errorf("Get[bool](%q) = %v, want true", UnleashDryRunKey, got)
@@ -98,6 +108,12 @@ func TestFeatureGetConvertsEnvironmentValues(t *testing.T) {
 	}
 	if diff := cmp.Diff([]string{"a_test.go", "b_test.go"}, Get[[]string](UnleashExcludeFiles)); diff != "" {
 		t.Errorf("Get[[]string](%q) mismatch (-want +got):\n%s", UnleashExcludeFiles, diff)
+	}
+	if diff := cmp.Diff([]string{"pkg/a.go", "pkg/b{1,2}.go"}, Get[[]string](UnleashIncludeFilesKey)); diff != "" {
+		t.Errorf("Get[[]string](%q) mismatch (-want +got):\n%s", UnleashIncludeFilesKey, diff)
+	}
+	if diff := cmp.Diff([]string{"^Foo$", `["json"]`}, Get[[]string](UnleashIncludeFunctionsKey)); diff != "" {
+		t.Errorf("Get[[]string](%q) mismatch (-want +got):\n%s", UnleashIncludeFunctionsKey, diff)
 	}
 	if err := Validate(); err != nil {
 		t.Errorf("Validate() error = %v, want nil", err)
@@ -113,28 +129,64 @@ func TestFeatureGetPrecedence(t *testing.T) {
 	}{
 		{
 			name: "file",
-			want: typedValues{DryRun: false, Workers: 2, Efficacy: 50, Excludes: []string{"file-a", "file-b"}},
+			want: typedValues{
+				DryRun: false, Workers: 2, Efficacy: 50,
+				Excludes:     []string{"file-a", "file-b"},
+				IncludeFiles: []string{"inc-file-a", "inc-file-b"},
+				IncludeFuncs: []string{"FuncA", "TypeB.Method"},
+			},
+		},
+		{
+			name: "empty environment keeps file values",
+			env: map[string]string{
+				envIncludeFiles: "",
+				envIncludeFuncs: "",
+			},
+			want: typedValues{
+				DryRun: false, Workers: 2, Efficacy: 50,
+				Excludes:     []string{"file-a", "file-b"},
+				IncludeFiles: []string{"inc-file-a", "inc-file-b"},
+				IncludeFuncs: []string{"FuncA", "TypeB.Method"},
+			},
 		},
 		{
 			name: "environment overrides file",
 			env: map[string]string{
-				envDryRun:   trueValue,
-				envWorkers:  "4",
-				envEfficacy: "90",
-				envExcludes: "env-a env-b",
+				envDryRun:       trueValue,
+				envWorkers:      "4",
+				envEfficacy:     "90",
+				envExcludes:     "env-a env-b",
+				envIncludeFiles: "env-file-a env-file-b",
+				envIncludeFuncs: "EnvFuncA EnvType.Method",
 			},
-			want: typedValues{DryRun: true, Workers: 4, Efficacy: 90, Excludes: []string{"env-a", "env-b"}},
+			want: typedValues{
+				DryRun: true, Workers: 4, Efficacy: 90,
+				Excludes:     []string{"env-a", "env-b"},
+				IncludeFiles: []string{"env-file-a", "env-file-b"},
+				IncludeFuncs: []string{"EnvFuncA", "EnvType.Method"},
+			},
 		},
 		{
 			name: "flag overrides environment",
 			env: map[string]string{
-				envDryRun:   trueValue,
-				envWorkers:  "4",
-				envEfficacy: "90",
-				envExcludes: "env-a env-b",
+				envDryRun:       trueValue,
+				envWorkers:      "4",
+				envEfficacy:     "90",
+				envExcludes:     "env-a env-b",
+				envIncludeFiles: "env-file-a env-file-b",
+				envIncludeFuncs: "EnvFuncA EnvType.Method",
 			},
-			flags: []string{"--dry-run=false", "--workers=8", "--threshold-efficacy=75.5", "--exclude-files=flag-a"},
-			want:  typedValues{DryRun: false, Workers: 8, Efficacy: 75.5, Excludes: []string{"flag-a"}},
+			flags: []string{
+				"--dry-run=false", "--workers=8", "--threshold-efficacy=75.5", "--exclude-files=flag-a",
+				"--include-files=flag-file-{1,2}", "--include-files=flag-file-3",
+				"--include-functions=^Cache\\.Get$", "--include-functions=^Helper{1,2}$",
+			},
+			want: typedValues{
+				DryRun: false, Workers: 8, Efficacy: 75.5,
+				Excludes:     []string{"flag-a"},
+				IncludeFiles: []string{"flag-file-{1,2}", "flag-file-3"},
+				IncludeFuncs: []string{`^Cache\.Get$`, "^Helper{1,2}$"},
+			},
 		},
 	}
 
@@ -158,18 +210,22 @@ func TestFeatureGetPrecedence(t *testing.T) {
 
 // typedValues holds the typed values that the precedence tests read.
 type typedValues struct {
-	Excludes []string
-	Efficacy float64
-	Workers  int
-	DryRun   bool
+	Excludes     []string
+	IncludeFiles []string
+	IncludeFuncs []string
+	Efficacy     float64
+	Workers      int
+	DryRun       bool
 }
 
 func readTypedValues() typedValues {
 	return typedValues{
-		Excludes: Get[[]string](UnleashExcludeFiles),
-		Efficacy: Get[float64](UnleashThresholdEfficacyKey),
-		Workers:  Get[int](UnleashWorkersKey),
-		DryRun:   Get[bool](UnleashDryRunKey),
+		Excludes:     Get[[]string](UnleashExcludeFiles),
+		IncludeFiles: Get[[]string](UnleashIncludeFilesKey),
+		IncludeFuncs: Get[[]string](UnleashIncludeFunctionsKey),
+		Efficacy:     Get[float64](UnleashThresholdEfficacyKey),
+		Workers:      Get[int](UnleashWorkersKey),
+		DryRun:       Get[bool](UnleashDryRunKey),
 	}
 }
 
@@ -190,6 +246,8 @@ func bindFlags(t *testing.T, args []string) {
 	fs.Float64("threshold-efficacy", 0, "")
 	fs.Float64("threshold-mcover", 0, "")
 	fs.StringArray("exclude-files", nil, "")
+	fs.StringArray("include-files", nil, "")
+	fs.StringArray("include-functions", nil, "")
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse flags %v: %v", args, err)
 	}
@@ -206,6 +264,8 @@ func bindFlags(t *testing.T, args []string) {
 		UnleashThresholdEfficacyKey:   "threshold-efficacy",
 		UnleashThresholdMCoverageKey:  "threshold-mcover",
 		UnleashExcludeFiles:           "exclude-files",
+		UnleashIncludeFilesKey:        "include-files",
+		UnleashIncludeFunctionsKey:    "include-functions",
 	}
 	for key, name := range bindings {
 		if err := viper.BindPFlag(key, fs.Lookup(name)); err != nil {
@@ -241,6 +301,16 @@ func TestFeatureValidateRejectsInvalidValues(t *testing.T) {
 			name:    "string slice from file",
 			config:  "unleash:\n  exclude-files:\n    nested: value\n",
 			wantKey: []string{UnleashExcludeFiles},
+		},
+		{
+			name:    "include-files map from file",
+			config:  "unleash:\n  include-files:\n    nested: value\n",
+			wantKey: []string{UnleashIncludeFilesKey},
+		},
+		{
+			name:    "include-functions non-string item from file",
+			config:  "unleash:\n  include-functions:\n    - [nested]\n",
+			wantKey: []string{UnleashIncludeFunctionsKey},
 		},
 		{
 			name:    "descartes from environment",

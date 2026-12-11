@@ -81,6 +81,8 @@ unleash:
     efficacy: 0
     mutant-coverage: 0
   exclude-files: [] #(7)
+  include-files: [] #(8)
+  include-functions: [] #(9)
 
 mutants:
   arithmetic-base:
@@ -121,6 +123,8 @@ mutants:
 5. An empty value or `0` sets no minimum. Other values must have a unit, for example `30s`. A negative value is not valid.
 6. `0` disables a threshold. A threshold must be from `0` to `100`.
 7. An empty list excludes only the test files.
+8. An empty list includes all non-test Go files in the scanned directory. An empty item is not valid.
+9. An empty list includes all functions, methods, and package-level code. An empty item is not valid.
 
 For the meaning of each key, see the flag with the same name in the [unleash reference](commands/unleash/index.md#flags).
 The `threshold` keys are the `--threshold-efficacy` and `--threshold-mcover` flags.
