@@ -31,11 +31,34 @@ def go_events(root, *args):
     return result.returncode, events, result.stdout + result.stderr
 
 
+def failure_report(events, output, limit=4000):
+    """Return the output of each failed test and package, or the tail of output."""
+    lines, failed = {}, []
+    for event in events:
+        key = (event.get("Package", ""), event.get("Test", ""))
+        if event.get("Action") == "output":
+            lines.setdefault(key, []).append(event.get("Output", ""))
+        elif event.get("Action") in {"fail", "build-fail"} and key not in failed:
+            failed.append(key)
+        elif event.get("Action") == "build-output":
+            lines.setdefault((event.get("ImportPath", ""), ""), []).append(event.get("Output", ""))
+            if (event.get("ImportPath", ""), "") not in failed:
+                failed.append((event.get("ImportPath", ""), ""))
+    if not failed:
+        return output[-6000:]
+    report = []
+    for package, test in failed:
+        text = "".join(lines.get((package, test), []))[-limit:]
+        report.append(f"FAIL {package} {test}".rstrip() + "\n" + text)
+    return "\n".join(report)
+
+
 def discover(root, revision, packages=("./...",)):
     # CI runs both suites to discover dynamic t.Run names as well as functions.
     code, events, output = go_events(root, "-race", *packages)
     if code:
-        raise ValueError(f"tests did not pass on {revision} during discovery:\n" + output[-6000:])
+        raise ValueError(f"tests did not pass on {revision} during discovery:\n"
+                         + failure_report(events, output))
     module = module_path(root)
     return {
         ("." + event["Package"][len(module):], event["Test"])
