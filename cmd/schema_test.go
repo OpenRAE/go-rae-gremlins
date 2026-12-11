@@ -90,6 +90,24 @@ func TestFeatureConfigurationSchemaDeclaresValidateBounds(t *testing.T) {
 	}
 }
 
+// TestFeatureConfigurationSchemaDeclaresTargetItems checks that the target
+// array settings require non-empty string items in the JSON Schema.
+func TestFeatureConfigurationSchemaDeclaresTargetItems(t *testing.T) {
+	leaves := schemaLeaves(readSchema(t))
+	want := map[string]any{"type": schemaString, "minLength": float64(1)}
+	for _, key := range []string{configuration.UnleashIncludeFilesKey, configuration.UnleashIncludeFunctionsKey} {
+		t.Run(key, func(t *testing.T) {
+			n, ok := leaves[key]
+			if !ok {
+				t.Fatalf("%s has no definition for %q", schemaPath, key)
+			}
+			if diff := cmp.Diff(want, n.Items); diff != "" {
+				t.Errorf("%q items mismatch (-want +schema):\n%s", key, diff)
+			}
+		})
+	}
+}
+
 // jsonType returns the JSON Schema type of the default of f.
 func jsonType(t *testing.T, f *flags.Flag) string {
 	t.Helper()

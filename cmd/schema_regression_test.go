@@ -54,6 +54,7 @@ const (
 type schemaNode struct {
 	Default    any                   `json:"default"`
 	Properties map[string]schemaNode `json:"properties"`
+	Items      map[string]any        `json:"items"`
 	Minimum    *float64              `json:"minimum"`
 	Maximum    *float64              `json:"maximum"`
 	Type       string                `json:"type"`

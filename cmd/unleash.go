@@ -69,6 +69,8 @@ const (
 	paramTestSelection      = "test-selection"
 	paramCrossPackage       = "cross-package"
 	paramExcludeFiles       = "exclude-files"
+	paramIncludeFiles       = "include-files"
+	paramIncludeFunctions   = "include-functions"
 	paramTestCPU            = "test-cpu"
 	paramWorkers            = "workers"
 	paramTimeoutCoefficient = "timeout-coefficient"
@@ -119,8 +121,12 @@ func longExplainer() string {
 }
 
 func runUnleash(ctx context.Context) func(cmd *cobra.Command, args []string) error {
-	return func(_ *cobra.Command, args []string) error {
+	return func(cmd *cobra.Command, args []string) error {
 		if err := configuration.Validate(); err != nil {
+			return err
+		}
+		targets, err := compileTargets(cmd)
+		if err != nil {
 			return err
 		}
 		log.Infoln("Starting...")
@@ -147,7 +153,7 @@ func runUnleash(ctx context.Context) func(cmd *cobra.Command, args []string) err
 		})
 		defer stopNotice()
 
-		results, err := run(ctx, mod, workDir)
+		results, err := run(ctx, mod, workDir, targets)
 		if ctx.Err() != nil {
 			return fmt.Errorf("mutation testing cancelled: %w", context.Cause(ctx))
 		}
@@ -157,6 +163,25 @@ func runUnleash(ctx context.Context) func(cmd *cobra.Command, args []string) err
 
 		return report.Do(results)
 	}
+}
+
+func compileTargets(cmd *cobra.Command) (engine.Targets, error) {
+	files := stringArraySetting(cmd, paramIncludeFiles, configuration.UnleashIncludeFilesKey)
+	funcs := stringArraySetting(cmd, paramIncludeFunctions, configuration.UnleashIncludeFunctionsKey)
+
+	return engine.NewTargets(files, funcs)
+}
+
+func stringArraySetting(cmd *cobra.Command, flagName, cfgKey string) []string {
+	if cmd != nil {
+		if f := cmd.Flags().Lookup(flagName); f != nil && f.Changed {
+			if sv, ok := f.Value.(pflag.SliceValue); ok {
+				return sv.GetSlice()
+			}
+		}
+	}
+
+	return configuration.Get[[]string](cfgKey)
 }
 
 // modulePath returns the absolute directory of the target in args, or the
@@ -253,7 +278,7 @@ func cleanUp(wd string) {
 // run runs the mutation testing of mod in workDir, an absolute path. All go
 // commands of the run use the build cache of runBuildCache. The caller
 // removes workDir.
-func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Results, error) {
+func run(ctx context.Context, mod gomodule.GoModule, workDir string, targets engine.Targets) (report.Results, error) {
 	fDiff, err := diff.New(filepath.Join(mod.Root, mod.CallingDir))
 	if err != nil {
 		return report.Results{}, err
@@ -286,6 +311,7 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 		Cov:       cProfile.Profile,
 		Diff:      fDiff,
 		Exclusion: exclude,
+		Targets:   targets,
 		Facts:     facts,
 	}
 	opts, err := selectionOptions(ctx, c, mod, buildCache, &codeData)
@@ -477,6 +503,14 @@ func unleashFlags() []*flags.Flag {
 		{
 			Name: paramExcludeFiles, CfgKey: configuration.UnleashExcludeFiles, Shorthand: "E", DefaultV: []string(nil),
 			Usage: "exclude files from Gremlins run by filepath regexp",
+		},
+		{
+			Name: paramIncludeFiles, CfgKey: configuration.UnleashIncludeFilesKey, DefaultV: []string(nil),
+			Usage: "include only files whose path matches a Go regular expression",
+		},
+		{
+			Name: paramIncludeFunctions, CfgKey: configuration.UnleashIncludeFunctionsKey, DefaultV: []string(nil),
+			Usage: "include only functions or methods (Type.Method) whose name matches a Go regular expression",
 		},
 		{
 			Name: paramThresholdEfficacy, CfgKey: configuration.UnleashThresholdEfficacyKey, DefaultV: float64(0),

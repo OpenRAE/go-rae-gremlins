@@ -19,6 +19,7 @@ package engine
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 
 	"github.com/OpenRAE/go-rae-gremlins/internal/typeinfo"
 )
@@ -32,6 +33,7 @@ type NodeToken struct {
 	tok     *token.Token
 	operand *ast.Expr
 	fn      *funcCandidate
+	owner   *ast.FuncDecl
 	TokPos  token.Pos
 	// facts are the operand facts of the operator from its types.
 	facts typeinfo.Fact
@@ -108,7 +110,7 @@ func (n *NodeToken) SetTok(t token.Token) {
 // newFuncToken returns the function candidate of decl in a file where the
 // names pkg hide predeclared identifiers.
 func newFuncToken(decl *ast.FuncDecl, pkg pkgNames) *NodeToken {
-	return &NodeToken{fn: newFuncCandidate(decl, pkg), TokPos: decl.Pos()}
+	return &NodeToken{fn: newFuncCandidate(decl, pkg), owner: decl, TokPos: decl.Pos()}
 }
 
 // coverPos returns the position that the coverage profile must show to cover
@@ -165,6 +167,9 @@ func inspectTokens(root ast.Node, scope fileScope, fn func(*NodeToken) bool) boo
 		}
 		addConstraints(constraints, n)
 		t, ok := NewTokenNode(n)
+		if ok {
+			t.owner = owningFunc(stack)
+		}
 		if decl, isFunc := n.(*ast.FuncDecl); isFunc && decl.Body != nil {
 			t, ok = newFuncToken(decl, scope.pkg), true
 		}
@@ -181,6 +186,18 @@ func inspectTokens(root ast.Node, scope fileScope, fn func(*NodeToken) bool) boo
 	})
 
 	return !stopped
+}
+
+// owningFunc returns the function declaration whose body contains the node at
+// the top of stack, or nil outside a function body.
+func owningFunc(stack []ast.Node) *ast.FuncDecl {
+	for _, ancestor := range stack {
+		if fn, ok := ancestor.(*ast.FuncDecl); ok && slices.Contains(stack, ast.Node(fn.Body)) {
+			return fn
+		}
+	}
+
+	return nil
 }
 
 // continueValid reports whether a continue statement with the label of the
