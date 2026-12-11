@@ -85,25 +85,7 @@ func TestFeatureUnleashRejectsInvalidTargetsBeforeCoverage(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			modDir := t.TempDir()
-			marker := filepath.Join(t.TempDir(), "coverage-ran")
-			files := map[string]string{
-				goModFile: "module example.com/invalidtargets\n\ngo 1.25\n",
-				"p.go":    "package p\n\nfunc F(a int) int { return a + 1 }\n",
-				"p_test.go": fmt.Sprintf(
-					"package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n"+
-						"func TestMarker(t *testing.T) {\n\t_ = os.WriteFile(%q, []byte(\"ran\"), 0o600)\n\tt.Fatal(\"coverage must not run\")\n}\n",
-					marker,
-				),
-			}
-			for fName, content := range files {
-				if err := os.WriteFile(filepath.Join(modDir, fName), []byte(content), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := os.WriteFile(filepath.Join(modDir, ".gremlins.yaml"), []byte(tc.config), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			modDir, marker := writeInvalidTargetModule(t, tc.config)
 			t.Chdir(modDir)
 
 			initIsolatedConfiguration(t, tc.config)
@@ -117,17 +99,47 @@ func TestFeatureUnleashRejectsInvalidTargetsBeforeCoverage(t *testing.T) {
 			}
 			c.cmd.SetArgs(slices.Concat(tc.args, []string{modDir}))
 
-			err = c.cmd.Execute()
-			if !errors.Is(err, engine.ErrInvalidTarget) {
-				t.Fatalf("Execute() error = %v, want errors.Is(_, engine.ErrInvalidTarget)", err)
-			}
-			if !strings.Contains(err.Error(), `"`+tc.wantKey+`"`) {
-				t.Errorf("Execute() error = %q, want it to name %q", err, tc.wantKey)
-			}
-			if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
-				t.Errorf("coverage test marker stat = %v, want not exist (coverage should not run)", statErr)
-			}
+			assertInvalidTargetBeforeCoverage(t, c.cmd.Execute(), tc.wantKey, marker)
 		})
+	}
+}
+
+func writeInvalidTargetModule(t *testing.T, config string) (string, string) {
+	t.Helper()
+	modDir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "coverage-ran")
+	testSrc := fmt.Sprintf(
+		"package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n"+
+			"func TestMarker(t *testing.T) {\n"+
+			"\t_ = os.WriteFile(%q, []byte(\"ran\"), 0o600)\n"+
+			"\tt.Fatal(\"coverage must not run\")\n}\n",
+		marker,
+	)
+	files := map[string]string{
+		goModFile:        "module example.com/invalidtargets\n\ngo 1.25\n",
+		"p.go":           "package p\n\nfunc F(a int) int { return a + 1 }\n",
+		"p_test.go":      testSrc,
+		".gremlins.yaml": config,
+	}
+	for fName, content := range files {
+		if err := os.WriteFile(filepath.Join(modDir, fName), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return modDir, marker
+}
+
+func assertInvalidTargetBeforeCoverage(t *testing.T, err error, wantKey, marker string) {
+	t.Helper()
+	if !errors.Is(err, engine.ErrInvalidTarget) {
+		t.Fatalf("Execute() error = %v, want errors.Is(_, engine.ErrInvalidTarget)", err)
+	}
+	if !strings.Contains(err.Error(), `"`+wantKey+`"`) {
+		t.Errorf("Execute() error = %q, want it to name %q", err, wantKey)
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("coverage test marker stat = %v, want not exist (coverage should not run)", statErr)
 	}
 }
 
@@ -222,7 +234,7 @@ func TestFeatureUnleashFiltersTargetsEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("empty selection succeeds without overwriting existing output file or failing thresholds", func(t *testing.T) {
+	t.Run("empty selection keeps existing output file and skips thresholds", func(t *testing.T) {
 		initIsolatedConfiguration(t, "")
 		outDir := t.TempDir()
 		reportPath := filepath.Join(outDir, "report.json")

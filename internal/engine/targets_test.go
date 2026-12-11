@@ -52,109 +52,110 @@ func disableDescartesTypes() {
 	}
 }
 
-func TestFeatureNewTargetsValidatesExpressions(t *testing.T) {
-	t.Run("accepts empty and valid regular expressions including commas", func(t *testing.T) {
-		targets, err := engine.NewTargets([]string{`^pkg/a{1,2}\.go$`}, []string{`^Cache\.Get{1,2}$`})
-		if err != nil {
-			t.Fatalf("NewTargets() error = %v, want nil", err)
-		}
-		if !targets.MatchFile("pkg/aa.go") {
-			t.Errorf("MatchFile(%q) = false, want true", "pkg/aa.go")
-		}
-		if targets.MatchFile("pkg/aaa.go") {
-			t.Errorf("MatchFile(%q) = true, want false", "pkg/aaa.go")
-		}
-	})
+func TestFeatureNewTargetsAcceptsValidAndDisabledLists(t *testing.T) {
+	targets, err := engine.NewTargets([]string{`^pkg/a{1,2}\.go$`}, []string{`^Cache\.Get{1,2}$`})
+	if err != nil {
+		t.Fatalf("NewTargets() error = %v, want nil", err)
+	}
+	if !targets.MatchFile("pkg/aa.go") {
+		t.Errorf("MatchFile(%q) = false, want true", "pkg/aa.go")
+	}
+	if targets.MatchFile("pkg/aaa.go") {
+		t.Errorf("MatchFile(%q) = true, want false", "pkg/aaa.go")
+	}
 
-	t.Run("zero value and empty slices disable filtering", func(t *testing.T) {
-		var zero engine.Targets
-		if !zero.MatchFile("any/file.go") {
-			t.Errorf("zero Targets.MatchFile(%q) = false, want true", "any/file.go")
-		}
-		empty, err := engine.NewTargets([]string{"unused"}[:0], nil)
-		if err != nil {
-			t.Fatalf("NewTargets([], nil) error = %v, want nil", err)
-		}
-		if !empty.MatchFile("any/file.go") {
-			t.Errorf("empty Targets.MatchFile(%q) = false, want true", "any/file.go")
-		}
-	})
+	var zero engine.Targets
+	if !zero.MatchFile("any/file.go") {
+		t.Errorf("zero Targets.MatchFile(%q) = false, want true", "any/file.go")
+	}
+	empty, err := engine.NewTargets([]string{"unused"}[:0], nil)
+	if err != nil {
+		t.Fatalf("NewTargets([], nil) error = %v, want nil", err)
+	}
+	if !empty.MatchFile("any/file.go") {
+		t.Errorf("empty Targets.MatchFile(%q) = false, want true", "any/file.go")
+	}
+}
 
-	t.Run("rejects empty items and malformed expressions with quoted diagnostics", func(t *testing.T) {
-		testCases := map[string]struct {
-			files      []string
-			funcs      []string
-			wantParts  []string
-			wantSyntax bool
-		}{
-			"empty file item": {
-				files:     []string{`^ok\.go$`, ""},
-				wantParts: []string{`"` + configuration.UnleashIncludeFilesKey + `"`, "item #1", "empty"},
+func TestFeatureNewTargetsRejectsInvalidExpressions(t *testing.T) {
+	testCases := map[string]struct {
+		files      []string
+		funcs      []string
+		wantParts  []string
+		wantSyntax bool
+	}{
+		"empty file item": {
+			files:     []string{`^ok\.go$`, ""},
+			wantParts: []string{`"` + configuration.UnleashIncludeFilesKey + `"`, "item #1", "empty"},
+		},
+		"empty function item": {
+			funcs:     []string{""},
+			wantParts: []string{`"` + configuration.UnleashIncludeFunctionsKey + `"`, "item #0", "empty"},
+		},
+		"malformed file expression with control characters": {
+			files:      []string{"(\x1b\n\r"},
+			wantParts:  []string{`"` + configuration.UnleashIncludeFilesKey + `"`, "item #0", `"(\x1b\n\r"`},
+			wantSyntax: true,
+		},
+		"malformed function expression": {
+			funcs:      []string{"^Ok$", "[unclosed"},
+			wantParts:  []string{`"` + configuration.UnleashIncludeFunctionsKey + `"`, "item #1", `"[unclosed"`},
+			wantSyntax: true,
+		},
+		"multiple errors across both keys": {
+			files: []string{""},
+			funcs: []string{"("},
+			wantParts: []string{
+				`"` + configuration.UnleashIncludeFilesKey + `"`,
+				`"` + configuration.UnleashIncludeFunctionsKey + `"`,
 			},
-			"empty function item": {
-				funcs:     []string{""},
-				wantParts: []string{`"` + configuration.UnleashIncludeFunctionsKey + `"`, "item #0", "empty"},
-			},
-			"malformed file expression with control characters": {
-				files:      []string{"(\x1b\n\r"},
-				wantParts:  []string{`"` + configuration.UnleashIncludeFilesKey + `"`, "item #0", `"(\x1b\n\r"`},
-				wantSyntax: true,
-			},
-			"malformed function expression": {
-				funcs:      []string{"^Ok$", "[unclosed"},
-				wantParts:  []string{`"` + configuration.UnleashIncludeFunctionsKey + `"`, "item #1", `"[unclosed"`},
-				wantSyntax: true,
-			},
-			"multiple errors across both keys": {
-				files: []string{""},
-				funcs: []string{"("},
-				wantParts: []string{
-					`"` + configuration.UnleashIncludeFilesKey + `"`,
-					`"` + configuration.UnleashIncludeFunctionsKey + `"`,
-				},
-				wantSyntax: true,
-			},
-		}
+			wantSyntax: true,
+		},
+	}
 
-		for name, tc := range testCases {
-			t.Run(name, func(t *testing.T) {
-				_, err := engine.NewTargets(tc.files, tc.funcs)
-				if !errors.Is(err, engine.ErrInvalidTarget) {
-					t.Fatalf("NewTargets(%q, %q) error = %v, want errors.Is(_, ErrInvalidTarget)", tc.files, tc.funcs, err)
-				}
-				var synErr *syntax.Error
-				if got := errors.As(err, &synErr); got != tc.wantSyntax {
-					t.Errorf("errors.As(err, *syntax.Error) = %t, want %t (err = %v)", got, tc.wantSyntax, err)
-				}
-				msg := err.Error()
-				if strings.ContainsAny(msg, "\x1b\r") {
-					t.Errorf("error contains unescaped control characters: %q", msg)
-				}
-				for _, part := range tc.wantParts {
-					if !strings.Contains(msg, part) {
-						t.Errorf("error = %q, want substring %s", msg, part)
-					}
-				}
-			})
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			_, err := engine.NewTargets(tc.files, tc.funcs)
+			assertInvalidTargetError(t, err, tc.wantParts, tc.wantSyntax)
+		})
+	}
+}
+
+func assertInvalidTargetError(t *testing.T, err error, wantParts []string, wantSyntax bool) {
+	t.Helper()
+	if !errors.Is(err, engine.ErrInvalidTarget) {
+		t.Fatalf("NewTargets() error = %v, want errors.Is(_, ErrInvalidTarget)", err)
+	}
+	var synErr *syntax.Error
+	if got := errors.As(err, &synErr); got != wantSyntax {
+		t.Errorf("errors.As(err, *syntax.Error) = %t, want %t (err = %v)", got, wantSyntax, err)
+	}
+	msg := err.Error()
+	if strings.ContainsAny(msg, "\x1b\r") {
+		t.Errorf("error contains unescaped control characters: %q", msg)
+	}
+	for _, part := range wantParts {
+		if !strings.Contains(msg, part) {
+			t.Errorf("error = %q, want substring %s", msg, part)
 		}
-	})
+	}
 }
 
 func TestFeatureEngineFiltersFiles(t *testing.T) {
 	sys := fstest.MapFS{
-		"root.go":                   {Data: []byte("package p\n\nfunc Root(a int) int { return a + 1 }\n")},
-		"p1/calc.go":                {Data: []byte("package p1\n\nfunc Calc(a int) int { return a + 1 }\n")},
-		"p2/calc.go":                {Data: []byte("package p2\n\nfunc Calc(a int) int { return a * 2 }\n")},
-		"a/b/deep.go":               {Data: []byte("package deep\n\nfunc Deep(a int) int { return a - 1 }\n")},
-		"spoof.go":                  {Data: []byte("package p\n//line p1/calc.go:1\nfunc Spoof(a int) int { return a / 2 }\n")},
-		"p1/calc_test.go":           {Data: []byte("package p1\n\nfunc TestCalc(a int) int { return a + 1 }\n")},
-		"testdata/fix.go":           {Data: []byte("package fix\n\nfunc Fix(a int) int { return a + 1 }\n")},
-		"vendor/v/v.go":             {Data: []byte("package v\n\nfunc V(a int) int { return a + 1 }\n")},
-		"_ignored.go":               {Data: []byte("package p\n\nfunc Ign(a int) int { return a + 1 }\n")},
-		".hidden/h.go":              {Data: []byte("package h\n\nfunc H(a int) int { return a + 1 }\n")},
-		"nested/go.mod":             {Data: []byte("module example.com/nested\n\ngo 1.25\n")},
-		"nested/n.go":               {Data: []byte("package nested\n\nfunc N(a int) int { return a + 1 }\n")},
-		"unselected_bad_dir/bad.go": {Data: []byte("package bad\n//gremlins:unknown\nfunc Bad(a int) int { return a + 1 }\n")},
+		"root.go":         {Data: []byte("package p\n\nfunc Root(a int) int { return a + 1 }\n")},
+		"p1/calc.go":      {Data: []byte("package p1\n\nfunc Calc(a int) int { return a + 1 }\n")},
+		"p2/calc.go":      {Data: []byte("package p2\n\nfunc Calc(a int) int { return a * 2 }\n")},
+		"a/b/deep.go":     {Data: []byte("package deep\n\nfunc Deep(a int) int { return a - 1 }\n")},
+		"spoof.go":        {Data: []byte("package p\n//line p1/calc.go:1\nfunc Spoof(a int) int {\n\treturn a / 2\n}\n")},
+		"p1/calc_test.go": {Data: []byte("package p1\n\nfunc TestCalc(a int) int { return a + 1 }\n")},
+		"testdata/fix.go": {Data: []byte("package fix\n\nfunc Fix(a int) int { return a + 1 }\n")},
+		"vendor/v/v.go":   {Data: []byte("package v\n\nfunc V(a int) int { return a + 1 }\n")},
+		"_ignored.go":     {Data: []byte("package p\n\nfunc Ign(a int) int { return a + 1 }\n")},
+		".hidden/h.go":    {Data: []byte("package h\n\nfunc H(a int) int { return a + 1 }\n")},
+		"nested/go.mod":   {Data: []byte("module example.com/nested\n\ngo 1.25\n")},
+		"nested/n.go":     {Data: []byte("package nested\n\nfunc N(a int) int { return a + 1 }\n")},
+		"unpicked/bad.go": {Data: []byte("package bad\n//gremlins:unknown\nfunc Bad(a int) int {\n\treturn a + 1\n}\n")},
 	}
 	cov := coverage.Profile{
 		"root.go":     {{StartLine: 1, StartCol: 1, EndLine: 10, EndCol: 1}},
@@ -275,9 +276,10 @@ func (p *(Pair[K, V])) Second(a int) int { return a + 70 }
 func Left(a int) int { return a + 80 }; func Right(a int) int { return a + 90 }
 func Sig(a [1 + 1]int) int { return a[0] + 100 }
 `
+	const siblingSrc = "package p\n\nfunc init() { _ = 3 + 3 }\nfunc Free(a int) int { return a + 99 }\n"
 	sys := fstest.MapFS{
 		"targets.go":     {Data: []byte(src)},
-		siblingOtherFile: {Data: []byte("package p\n\nfunc init() { _ = 3 + 3 }\nfunc Free(a int) int { return a + 99 }\n")},
+		siblingOtherFile: {Data: []byte(siblingSrc)},
 	}
 	cov := coverage.Profile{
 		"targets.go":     {{StartLine: 1, StartCol: 1, EndLine: 60, EndCol: 1}},
@@ -409,42 +411,41 @@ func Sig(a [1 + 1]int) int { return a[0] + 100 }
 	}
 }
 
-func TestFeatureEnginePreservesSiblingFactsDirectivesAndStatusRules(t *testing.T) {
-	t.Run("unselected sibling file still shadows predeclared identifier", func(t *testing.T) {
-		viperSet(map[string]any{
-			configuration.UnleashDryRunKey:    true,
-			configuration.UnleashDescartesKey: true,
-		})
-		defer viperReset()
-
-		sys := fstest.MapFS{
-			"selected.go": {Data: []byte("package p\n\nfunc Ok(a int) bool {\n\treturn a > 0\n}\n")},
-			"shadow.go":   {Data: []byte("package p\n\nvar true = 2 > 1\n")},
-		}
-		targets, err := engine.NewTargets([]string{`^selected\.go$`}, []string{`^Ok$`})
-		if err != nil {
-			t.Fatalf("NewTargets() error = %v, want nil", err)
-		}
-		mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
-		cov := coverage.Profile{"selected.go": {{StartLine: 4, StartCol: 2, EndLine: 4, EndCol: 14}}}
-		mut := engine.New(mod, engine.CodeData{Cov: cov, Targets: targets}, newJobDealerStub(t), engine.WithDirFs(sys))
-		res, err := mut.Run(context.Background())
-		if err != nil {
-			t.Fatalf("Run() error = %v, want nil", err)
-		}
-
-		// shadow.go shadows predeclared true, so EXTREME_CONSTANT is not eligible.
-		want := []string{"selected.go:3:1 EXTREME_ZERO RUNNABLE"}
-		if diff := cmp.Diff(want, formatMutants(res.Mutants)); diff != "" {
-			t.Errorf("mutants mismatch (-want +got):\n%s", diff)
-		}
+func TestFeatureEngineTargetPreservesSiblingNames(t *testing.T) {
+	viperSet(map[string]any{
+		configuration.UnleashDryRunKey:    true,
+		configuration.UnleashDescartesKey: true,
 	})
+	defer viperReset()
 
-	t.Run("invalid directive in unselected function of retained file still fails", func(t *testing.T) {
-		viperSet(map[string]any{configuration.UnleashDryRunKey: true})
-		defer viperReset()
+	sys := fstest.MapFS{
+		"selected.go": {Data: []byte("package p\n\nfunc Ok(a int) bool {\n\treturn a > 0\n}\n")},
+		"shadow.go":   {Data: []byte("package p\n\nvar true = 2 > 1\n")},
+	}
+	targets, err := engine.NewTargets([]string{`^selected\.go$`}, []string{`^Ok$`})
+	if err != nil {
+		t.Fatalf("NewTargets() error = %v, want nil", err)
+	}
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+	cov := coverage.Profile{"selected.go": {{StartLine: 4, StartCol: 2, EndLine: 4, EndCol: 14}}}
+	mut := engine.New(mod, engine.CodeData{Cov: cov, Targets: targets}, newJobDealerStub(t), engine.WithDirFs(sys))
+	res, err := mut.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
 
-		const src = `package p
+	// shadow.go shadows predeclared true, so EXTREME_CONSTANT is not eligible.
+	want := []string{"selected.go:3:1 EXTREME_ZERO RUNNABLE"}
+	if diff := cmp.Diff(want, formatMutants(res.Mutants)); diff != "" {
+		t.Errorf("mutants mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestFeatureEngineTargetValidatesWholeFileDirectives(t *testing.T) {
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	defer viperReset()
+
+	const src = `package p
 
 func Selected(a int) int {
 	return a + 1
@@ -455,25 +456,25 @@ func Unselected(a int) int {
 	return a + 2
 }
 `
-		targets, err := engine.NewTargets([]string{`^retained\.go$`}, []string{`^Selected$`})
-		if err != nil {
-			t.Fatalf("NewTargets() error = %v, want nil", err)
-		}
-		mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
-		sys := fstest.MapFS{"retained.go": {Data: []byte(src)}}
-		mut := engine.New(mod, engine.CodeData{Targets: targets}, newJobDealerStub(t), engine.WithDirFs(sys))
-		_, err = mut.Run(context.Background())
-		if !errors.Is(err, engine.ErrDirective) {
-			t.Fatalf("Run() error = %v, want errors.Is(_, ErrDirective)", err)
-		}
-	})
+	targets, err := engine.NewTargets([]string{`^retained\.go$`}, []string{`^Selected$`})
+	if err != nil {
+		t.Fatalf("NewTargets() error = %v, want nil", err)
+	}
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+	sys := fstest.MapFS{"retained.go": {Data: []byte(src)}}
+	mut := engine.New(mod, engine.CodeData{Targets: targets}, newJobDealerStub(t), engine.WithDirFs(sys))
+	_, err = mut.Run(context.Background())
+	if !errors.Is(err, engine.ErrDirective) {
+		t.Fatalf("Run() error = %v, want errors.Is(_, ErrDirective)", err)
+	}
+}
 
-	t.Run("diff ignore equivalent line directive and test map rules hold inside selected function", func(t *testing.T) {
-		viperSet(map[string]any{configuration.UnleashDryRunKey: true})
-		disableDescartesTypes()
-		defer viperReset()
+func TestFeatureEngineTargetPreservesStatusAndTestMapRules(t *testing.T) {
+	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	disableDescartesTypes()
+	defer viperReset()
 
-		const src = `package p
+	const src = `package p
 
 func Selected(a int) int {
 	x := a + 1 //gremlins:ignore ARITHMETIC_BASE
@@ -488,55 +489,58 @@ func Unselected(a int) int {
 	return a + 6
 }
 `
-		targets, err := engine.NewTargets([]string{`^status_target\.go$`}, []string{`^Selected$`})
-		if err != nil {
-			t.Fatalf("NewTargets() error = %v, want nil", err)
-		}
-		testID := coverage.TestID{Pkg: expectedModule, Name: "TestSelected"}
-		cov := coverage.Profile{
-			retainedStatusFile: {{StartLine: 4, StartCol: 1, EndLine: 6, EndCol: 30}},
-			"generated.go":     {{StartLine: 199, StartCol: 1, EndLine: 200, EndCol: 30}},
-		}
-		testMap := testProfilesStub{
-			testID: cov,
-		}
-		// Physical lines 4, 6, 8, and 9 are in diff; physical line 5 is outside diff so SKIPPED wins over EQUIVALENT.
-		d := diff.Diff{
-			retainedStatusFile: {
-				{StartLine: 4, EndLine: 4},
-				{StartLine: 6, EndLine: 9},
-			},
-		}
-		mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
-		sys := fstest.MapFS{retainedStatusFile: {Data: []byte(src)}}
-		codeData := engine.CodeData{Cov: cov, Tests: testMap, Diff: d, Targets: targets}
-		mut := engine.New(mod, codeData, newJobDealerStub(t), engine.WithDirFs(sys))
-		res, err := mut.Run(context.Background())
-		if err != nil {
-			t.Fatalf("Run() error = %v, want nil", err)
-		}
+	targets, err := engine.NewTargets([]string{`^status_target\.go$`}, []string{`^Selected$`})
+	if err != nil {
+		t.Fatalf("NewTargets() error = %v, want nil", err)
+	}
+	testID := coverage.TestID{Pkg: expectedModule, Name: "TestSelected"}
+	cov := coverage.Profile{
+		retainedStatusFile: {{StartLine: 4, StartCol: 1, EndLine: 6, EndCol: 30}},
+		"generated.go":     {{StartLine: 199, StartCol: 1, EndLine: 200, EndCol: 30}},
+	}
+	testMap := testProfilesStub{testID: cov}
+	// Lines 4, 6, 8, and 9 are in diff; line 5 is outside diff so SKIPPED wins over EQUIVALENT.
+	d := diff.Diff{
+		retainedStatusFile: {
+			{StartLine: 4, EndLine: 4},
+			{StartLine: 6, EndLine: 9},
+		},
+	}
+	mod := gomodule.GoModule{Name: expectedModule, Root: ".", CallingDir: "."}
+	sys := fstest.MapFS{retainedStatusFile: {Data: []byte(src)}}
+	codeData := engine.CodeData{Cov: cov, Tests: testMap, Diff: d, Targets: targets}
+	mut := engine.New(mod, codeData, newJobDealerStub(t), engine.WithDirFs(sys))
+	res, err := mut.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
 
-		want := []string{
-			"generated.go:200:0 ARITHMETIC_BASE RUNNABLE",
-			"generated.go:201:0 ARITHMETIC_BASE NOT COVERED",
-			"status_target.go:5:9 ARITHMETIC_BASE SKIPPED",
-			"status_target.go:6:9 ARITHMETIC_BASE EQUIVALENT",
+	want := []string{
+		"generated.go:200:0 ARITHMETIC_BASE RUNNABLE",
+		"generated.go:201:0 ARITHMETIC_BASE NOT COVERED",
+		"status_target.go:5:9 ARITHMETIC_BASE SKIPPED",
+		"status_target.go:6:9 ARITHMETIC_BASE EQUIVALENT",
+	}
+	if diff := cmp.Diff(want, formatMutants(res.Mutants)); diff != "" {
+		t.Errorf("mutants mismatch (-want +got):\n%s", diff)
+	}
+	assertRunnableCoveringTests(t, res.Mutants, []coverage.TestID{testID})
+}
+
+func assertRunnableCoveringTests(t *testing.T, mutants []mutator.Mutator, want []coverage.TestID) {
+	t.Helper()
+	for _, m := range mutants {
+		if m.Status() != mutator.Runnable {
+			continue
 		}
-		if diff := cmp.Diff(want, formatMutants(res.Mutants)); diff != "" {
-			t.Errorf("mutants mismatch (-want +got):\n%s", diff)
+		cm, ok := m.(interface{ CoveringTests() []coverage.TestID })
+		if !ok {
+			t.Fatalf("mutant %T has no CoveringTests method", m)
 		}
-		for _, m := range res.Mutants {
-			if m.Status() == mutator.Runnable {
-				cm, ok := m.(interface{ CoveringTests() []coverage.TestID })
-				if !ok {
-					t.Fatalf("mutant %T has no CoveringTests method", m)
-				}
-				if diff := cmp.Diff([]coverage.TestID{testID}, cm.CoveringTests()); diff != "" {
-					t.Errorf("runnable mutant covering tests mismatch (-want +got):\n%s", diff)
-				}
-			}
+		if diff := cmp.Diff(want, cm.CoveringTests()); diff != "" {
+			t.Errorf("runnable mutant covering tests mismatch (-want +got):\n%s", diff)
 		}
-	})
+	}
 }
 
 func formatMutants(mutants []mutator.Mutator) []string {
