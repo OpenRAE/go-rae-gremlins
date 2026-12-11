@@ -16,6 +16,7 @@ Do not edit the files. Replace them together when you update the viewer.
 
 The file has no final line feed.
 The trailing-whitespace and end-of-file hooks do not change this directory.
+The root `.gitattributes` file stops line-ending conversion of the viewer and the schema file on checkout.
 
 To update the viewer, do these steps:
 

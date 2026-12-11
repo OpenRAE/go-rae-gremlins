@@ -1,0 +1,4 @@
+# Keep the vendored viewer and the upstream schema byte for byte on each
+# platform. The report tests check their digests.
+internal/report/viewer/mutation-test-elements.js -text
+internal/report/testdata/mutation-testing-report-schema.json -text
