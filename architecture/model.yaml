@@ -104,7 +104,7 @@ layers:
         reason: The standard loader of Go packages with their types.
   - id: report
     directory: internal/report
-    description: Writes the console report and the JSON output file.
+    description: Writes the console report, the JSON output file, and the HTML report.
     uses: [configuration, execution, log, mutator]
     external:
       - path: github.com/aymanbagabas/go-udiff
@@ -113,6 +113,8 @@ layers:
         reason: Colors the console report.
       - path: github.com/hako/durafmt
         reason: Formats the elapsed time.
+      - path: github.com/santhosh-tekuri/jsonschema/v6
+        reason: Only the tests use it. It checks the HTML report payload against the mutation-testing-elements report schema.
   - id: exclusion
     directory: internal/exclusion
     description: Applies the file exclusion rules.
@@ -262,12 +264,12 @@ components:
     modules: [golang.org/x/tools]
   - id: report
     containers: [gremlins-cli]
-    description: Writes the console report and the JSON output file.
+    description: Writes the console report, the JSON output file, and the HTML report.
     packages:
       - github.com/OpenRAE/go-rae-gremlins/internal/report
       - github.com/OpenRAE/go-rae-gremlins/internal/report/internal
     depends_on: [configuration, execution, log, mutator]
-    modules: [github.com/aymanbagabas/go-udiff, github.com/fatih/color, github.com/hako/durafmt]
+    modules: [github.com/aymanbagabas/go-udiff, github.com/fatih/color, github.com/hako/durafmt, github.com/santhosh-tekuri/jsonschema/v6]
   - id: exclusion
     containers: [gremlins-cli]
     description: Applies the file exclusion rules.

@@ -169,6 +169,17 @@ func (mt Type) IsDescartes() bool {
 	}
 }
 
+// Source is the original source of the file of a Mutator and the byte range
+// that the Mutator rewrites in it. File is the slash-separated physical path of
+// the file, relative to the scanned directory. Start and End are byte offsets
+// in Text. //line directives do not change File, Start, or End.
+type Source struct {
+	File  string
+	Text  []byte
+	Start int
+	End   int
+}
+
 // Mutator represents a possible mutation of the source code.
 type Mutator interface {
 	// Type returns the Type of the Mutator.
@@ -230,4 +241,9 @@ type Mutator interface {
 
 	// SetTestsRun records the tests that ran against the Mutator.
 	SetTestsRun(tests []string)
+
+	// Source returns the original source of the file of the Mutator and the
+	// range that it rewrites. It is the zero Source when the engine did not
+	// keep the source of the file.
+	Source() Source
 }

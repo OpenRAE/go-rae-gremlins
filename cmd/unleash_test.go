@@ -523,6 +523,40 @@ func TestRegressionUnleashFailsWhenReportCannotBeWritten(t *testing.T) {
 	}
 }
 
+// TestFeatureUnleashWritesTheHTMLReport checks that a run writes the HTML
+// report with the original source of each file that has a mutant, by its
+// path relative to the scanned directory.
+func TestFeatureUnleashWritesTheHTMLReport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the go command on a temporary module")
+	}
+	workspace := newUnleashWorkspace(t)
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
+	}
+	output := filepath.Join(t.TempDir(), "report.html")
+	configuration.Set(configuration.UnleashDryRunKey, true)
+	configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
+	configuration.Set(configuration.UnleashHTMLReportKey, output)
+
+	modDir := filepath.Join(workspace, workspaceModule)
+	if err := runUnleash(context.Background())(nil, []string{modDir}); err != nil {
+		t.Fatalf("runUnleash(%q) error = %v, want nil", modDir, err)
+	}
+
+	//nolint:gosec // test code reading test output file
+	page, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("read HTML report: %v", err)
+	}
+	source := `"pkg/pkg.go":{"language":"go","source":"package pkg\n\nfunc Less(a, b int) bool { return a \u003c b }\n"`
+	if !strings.Contains(string(page), source) {
+		t.Errorf("HTML report does not contain the source of pkg/pkg.go as %s", source)
+	}
+}
+
 // workspaceModule is the directory of the module in the workspace of
 // newUnleashWorkspace.
 const workspaceModule = "mod"
@@ -551,6 +585,23 @@ func newUnleashWorkspace(t *testing.T) string {
 	}
 
 	return workspace
+}
+
+func TestFeatureUnleashRegistersHTMLReportFlag(t *testing.T) {
+	c, err := newUnleashCmd(context.Background())
+	if err != nil {
+		t.Fatalf("newUnleashCmd() = %v, want nil", err)
+	}
+	f := c.cmd.Flags().Lookup("html-report")
+	if f == nil {
+		t.Fatal("flag html-report is not registered")
+	}
+	if got := f.Value.Type(); got != stringType {
+		t.Errorf("html-report type = %q, want %q", got, stringType)
+	}
+	if f.DefValue != "" {
+		t.Errorf("html-report default = %q, want empty", f.DefValue)
+	}
 }
 
 func TestFeatureUnleashRegistersMemoryBudgetFlag(t *testing.T) {

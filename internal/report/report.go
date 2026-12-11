@@ -17,8 +17,11 @@
 package report
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -43,18 +46,22 @@ var (
 )
 
 // Results contains the list of mutator.Mutator to be reported
-// and the time it took to discover and test them.
+// and the time it took to discover and test them. SourceDir is the scanned
+// directory. The source files of the mutants are relative to it.
 type Results struct {
-	Module  string
-	Mutants []mutator.Mutator
-	Elapsed time.Duration
+	Module    string
+	SourceDir string
+	Mutants   []mutator.Mutator
+	Elapsed   time.Duration
 }
 
 type reportStatus struct {
 	files map[string][]internal.Mutation
 
-	elapsed *durafmt.Durafmt
-	module  string
+	elapsed   *durafmt.Durafmt
+	module    string
+	sourceDir string
+	mutants   []mutator.Mutator
 
 	killed     int
 	lived      int
@@ -77,8 +84,10 @@ func newReport(results Results) (*reportStatus, bool) {
 		return nil, false
 	}
 	rep := &reportStatus{
-		module:  results.Module,
-		elapsed: durafmt.Parse(results.Elapsed).LimitFirstN(2),
+		module:    results.Module,
+		sourceDir: results.SourceDir,
+		mutants:   results.Mutants,
+		elapsed:   durafmt.Parse(results.Elapsed).LimitFirstN(2),
 	}
 	rep.files = make(map[string][]internal.Mutation)
 	for _, m := range results.Mutants {
@@ -175,13 +184,19 @@ func (r *reportStatus) reportFindings() error {
 	} else {
 		r.fullRunReport()
 	}
+	if err := r.checkDestinations(); err != nil {
+		return err
+	}
+	if err := r.fileReport(); err != nil {
+		return err
+	}
 
-	return r.fileReport()
+	return r.htmlReport()
 }
 
 // fileReport writes the JSON report to the configured output path.
 // It returns nil when no output path is configured.
-func (r *reportStatus) fileReport() (err error) {
+func (r *reportStatus) fileReport() error {
 	output := configuration.Get[string](configuration.UnleashOutputKey)
 	if output == "" {
 		return nil
@@ -212,21 +227,77 @@ func (r *reportStatus) fileReport() (err error) {
 	if err != nil {
 		return fmt.Errorf("impossible to encode the report: %w", err)
 	}
-	//nolint:gosec // output path is from configuration, not arbitrary user input
-	f, err := os.Create(output)
-	if err != nil {
-		return fmt.Errorf("impossible to create the report file: %w", err)
+
+	return writeReportFile(output, 0o666, jsonResult)
+}
+
+// writeReportFile replaces the file name with a new file that contains data.
+// It writes a temporary file with perm, before the umask, in the same
+// directory, and renames it to name. So it never writes through a link to
+// another file. It refuses a name that is not a regular file.
+func writeReportFile(name string, perm os.FileMode, data []byte) error {
+	if err := checkReportDestination(name); err != nil {
+		return err
 	}
-	defer func() {
-		if cErr := f.Close(); cErr != nil && err == nil {
-			err = fmt.Errorf("impossible to close the report file: %w", cErr)
+	tmp, err := createTempFile(name, perm)
+	if err != nil {
+		return fmt.Errorf("impossible to create the report file %s: %w", name, err)
+	}
+	_, err = tmp.Write(data)
+	if err != nil {
+		err = fmt.Errorf("impossible to write the report file %s: %w", name, err)
+	}
+	if cErr := tmp.Close(); cErr != nil && err == nil {
+		err = fmt.Errorf("impossible to close the report file %s: %w", name, cErr)
+	}
+	if err == nil {
+		if rErr := os.Rename(tmp.Name(), name); rErr != nil {
+			err = fmt.Errorf("impossible to create the report file %s: %w", name, rErr)
 		}
-	}()
-	if _, err = f.Write(jsonResult); err != nil {
-		return fmt.Errorf("impossible to write the report file: %w", err)
+	}
+	if err != nil {
+		if rmErr := os.Remove(tmp.Name()); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove the temporary report file: %w", rmErr))
+		}
 	}
 
-	return nil
+	return err
+}
+
+// createTempFile creates a new file with a random name next to name.
+func createTempFile(name string, perm os.FileMode) (*os.File, error) {
+	const attempts = 10
+	var err error
+	for range attempts {
+		var f *os.File
+		tmp := name + "." + rand.Text() + ".tmp"
+		//nolint:gosec // The name is next to the configured report path.
+		f, err = os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+
+	return nil, err
+}
+
+// checkReportDestination returns an error when name exists and is not a
+// regular file. A symbolic link is not a regular file.
+func checkReportDestination(name string) error {
+	info, err := os.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("impossible to create the report file %s: %w", name, err)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("impossible to create the report file %s: it is not a regular file", name)
+	default:
+		return nil
+	}
 }
 
 func (r *reportStatus) dryRunReport() {
@@ -291,8 +362,10 @@ func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
 // Results with only skipped and equivalent mutants also skip it. The efficacy
 // and coverage percents do not count equivalent mutants.
 //
-// Do returns an error when the configured JSON output file cannot be
-// created, written, or closed.
+// Do returns an error when the configured JSON output file or HTML report
+// cannot be created, written, or closed. It returns an error, and writes no
+// report file, when the HTML report would write the JSON output file or a
+// reported source file.
 func Do(results Results) error {
 	rep, ok := newReport(results)
 	if !ok {

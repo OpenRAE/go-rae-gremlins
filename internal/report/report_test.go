@@ -726,6 +726,7 @@ type stubMutant struct {
 	mutatedSnippet   []byte
 	testsRun         []string
 	equivalentReason string
+	source           mutator.Source
 	noEnd            bool
 }
 
@@ -800,6 +801,10 @@ func (s stubMutant) TestsRun() []string {
 }
 
 func (stubMutant) SetTestsRun([]string) {}
+
+func (s stubMutant) Source() mutator.Source {
+	return s.source
+}
 
 func TestFeatureMutantLogNamesTheTestsASurvivingMutantSurvived(t *testing.T) {
 	const livedLine = "       LIVED CONDITIONALS_BOUNDARY at aFolder/aFile.go:12:3\n"

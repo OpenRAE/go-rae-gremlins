@@ -68,6 +68,7 @@ unleash:
   coverage-elapsed: ""
   coverage-peak-memory: ""
   output: ""
+  html-report: ""
   diff: ""
   output-statuses: ""
   output-diff-statuses: ""

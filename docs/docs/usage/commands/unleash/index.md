@@ -33,7 +33,7 @@ gremlins unleash --tags "tag1,tag2"
    With [`--test-selection`](#test-selection), it first maps each test to the code that it executes.
 4. It applies each runnable mutant to a copy of the module and runs `go test`. Mutants run in parallel. See [Workers](workers.md).
    With [`--schemata`](#schemata), it builds the test binaries once and runs each placed mutant with them.
-5. It writes the report to the console and, if set, to the [output file](#output).
+5. It writes the report to the console and, if set, to the [output file](#output) and the [HTML report](#html-report).
 
 Gremlins does not look for mutants in test files, `testdata` and `vendor` directories, nested modules, and files or directories whose names start with `.` or `_`.
 
@@ -436,6 +436,51 @@ Enables or disables the [EXTREME_ZERO](../../mutations/extreme_zero.md) mutation
 gremlins unleash --extreme-zero
 ```
 
+### HTML report
+
+:material-flag: `--html-report` · :material-sign-direction: Default: empty
+
+The file for the HTML report. When it is empty, Gremlins writes no HTML report.
+The report shows each file that has a mutant, with its source and the status of each mutant.
+It uses the viewer of [mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) and its report schema, version 2.
+
+```shell
+gremlins unleash --html-report=gremlins-report.html
+```
+
+Open the file in a web browser. The viewer is in the file, so the report needs no network access.
+You can write the HTML report and the [JSON report](#output) in the same run. The JSON report does not change.
+
+!!! warning "The report contains source code"
+    The HTML report contains the full source of each file that has a mutant, with its comments.
+    Protect the file as you protect the source code. Do not publish it as a public CI artifact if the source is private.
+
+Gremlins resolves a relative path from the current directory and does not create a directory.
+Gremlins writes a new file with access for its owner only, and replaces an existing file with it. On Windows, the file gets the access of its directory.
+When the run has no mutants, Gremlins does not write the file, and an old file stays.
+
+If the path names the JSON report file or a source file of a mutant, the command fails with exit code 1.
+The command also fails if the path is a symbolic link, a directory, or another file that is not a regular file.
+It then writes no report file.
+If Gremlins cannot create or write the file, the command fails with exit code 1.
+
+The top of the page shows the Gremlins [test efficacy](#threshold-efficacy) and [mutant coverage](#threshold-mutant-coverage). The thresholds use these values.
+The viewer shows its own mutation score. That score counts `TIMED OUT` mutants as detected and `NOT COVERED` mutants as not detected, so it can differ.
+
+| Gremlins status | Viewer status |
+| --- | --- |
+| `KILLED` | Killed |
+| `LIVED` | Survived |
+| `NOT COVERED` | No coverage |
+| `NOT VIABLE` | Compile error |
+| `TIMED OUT` | Timeout |
+| `MEMORY ERROR` | Runtime error, with the Gremlins status in its reason |
+| `SKIPPED` | Ignored, with the Gremlins status in its reason |
+| `EQUIVALENT` | Ignored, with the Gremlins status and the [annotation](../../equivalent-mutants.md) reason in its reason |
+| `RUNNABLE` (dry run) | Pending |
+
+The viewer shows the physical source position of each mutant. A `//line` directive does not change it.
+
 ### Include files
 
 :material-flag: `--include-files` · :material-sign-direction: Default: empty
@@ -593,7 +638,12 @@ gremlins unleash --invert-negatives=false
 
 The file for the JSON report. When it is empty, Gremlins writes no file.
 Gremlins resolves a relative path from the current directory.
+Gremlins writes a new file and replaces an existing file with it.
+If the path is a symbolic link, a directory, or another file that is not a regular file, the command fails with exit code 1.
 If Gremlins cannot create or write the file, the command fails with exit code 1.
+
+The configuration file of the project can set this path and the [HTML report](#html-report) path to any location.
+Gremlins trusts the configuration file of the project, as it trusts the tests of the project that it runs.
 When the run has no mutants, Gremlins does not write the file, and an old file stays.
 
 ```shell
