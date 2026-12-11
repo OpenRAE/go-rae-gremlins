@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "issue": 264,
+  "summary": "Pin cross-spawn 7.1.2 in the Phase E finalizer manifest overrides and lockfile. The locked cross-spawn 7.0.6 has the high-severity advisories GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f; 7.1.2 fixes both. The lockfile changes only the cross-spawn entry. No package, import, contract, workflow, or release tuple changes.",
+  "changes": [],
+  "contracts": [],
+  "contract_changes": {},
+  "policies": [
+    "finalizer_manifest",
+    "finalizer_lock"
+  ],
+  "trust_boundaries": "The delivery_finalization and transport_verification boundaries keep their destinations: the existing CI runner, the GitHub API, the private Ground Control release, and the npm registry. The npm registry supplies one changed package version, verified by its lockfile integrity. The other trust_changes entries restate the existing boundaries.",
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci",
+        "github-api",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci",
+        "github-api"
+      ],
+      "network": true,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci",
+        "ground-control-release",
+        "npm-registry"
+      ],
+      "network": true,
+      "execute_source": true
+    }
+  },
+  "conflicts": []
+}
