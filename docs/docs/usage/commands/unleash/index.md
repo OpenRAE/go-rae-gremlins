@@ -650,7 +650,14 @@ The file has one JSON object on one line. This example is formatted for reading:
 `line` and `column` give the start of the source text that the mutant changes. `end_line` and `end_column` give the position immediately after it.
 Columns count bytes from the start of the line, and the first column is 1.
 
-For an operator, the range contains only the operator. For example, the `>=` in column 11 ends at column 13.
+| Mutant | Range |
+| --- | --- |
+| An operator | Only the operator. For example, the `>=` in column 11 ends at column 13. |
+| A `break` or `continue` | Only the keyword, without the label. |
+| An [extreme mutation](../../mutations/index.md#descartes-extreme-mutations) of a function | The full function, from the `func` keyword to the closing brace. |
+
+A `//line` directive changes the reported position.
+When a directive in a function puts its end in a different file or before its start, `end_line` and `end_column` are 0.
 
 ### Remove self-assignments
 

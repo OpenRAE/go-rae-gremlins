@@ -151,9 +151,19 @@ func (m *mutant) Position() token.Position {
 	return m.src.set.Position(m.node.TokPos)
 }
 
-// EndPosition returns the token.Position where the operator ends.
+// EndPosition returns the token.Position after the source text that the
+// mutant rewrites. //line directives change it, as they change Position. A
+// directive in a function can put the end in a different file or before the
+// start. EndPosition then returns the zero token.Position, because the two
+// positions are not a range.
 func (m *mutant) EndPosition() token.Position {
-	return m.src.set.Position(m.node.TokEnd)
+	start, end := m.Position(), m.src.set.Position(m.node.TokEnd)
+	if end.Filename != start.Filename || end.Line < start.Line ||
+		(end.Line == start.Line && end.Column < start.Column) {
+		return token.Position{}
+	}
+
+	return end
 }
 
 // Pos returns the token.Pos of the operator.

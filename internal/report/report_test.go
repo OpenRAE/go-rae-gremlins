@@ -596,6 +596,29 @@ func TestReportToFile(t *testing.T) {
 	})
 }
 
+// TestFeatureReportToFileKeepsAZeroEndPosition checks that the report has the
+// end fields also for a mutant without an end position.
+func TestFeatureReportToFileKeepsAZeroEndPosition(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "findings.json")
+	isolateConfig(t)
+	configuration.Set(configuration.UnleashOutputKey, output)
+	m := stubMutant{status: mutator.Killed, mutantType: mutator.ExtremeVoid, position: newPosition("file1.go", 3, 10), noEnd: true}
+
+	if err := report.Do(report.Results{Mutants: []mutator.Mutator{m}}); err != nil {
+		t.Fatalf("Do() error = %v, want nil", err)
+	}
+
+	//nolint:gosec // test code reading test output file
+	got, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("os.ReadFile(report output) error = %v, want nil", err)
+	}
+	want := `"line":10,"column":3,"end_line":0,"end_column":0`
+	if !strings.Contains(string(got), want) {
+		t.Errorf("report = %s, want it to contain %s", got, want)
+	}
+}
+
 func TestRegressionReportToFileReturnsCreateErrors(t *testing.T) {
 	outFile := "findings.json"
 	data := reportToFileResults()
@@ -698,6 +721,7 @@ type stubMutant struct {
 	mutatedSnippet   []byte
 	testsRun         []string
 	equivalentReason string
+	noEnd            bool
 }
 
 func (s stubMutant) Type() mutator.Type {
@@ -721,6 +745,9 @@ func (s stubMutant) Position() token.Position {
 }
 
 func (s stubMutant) EndPosition() token.Position {
+	if s.noEnd {
+		return token.Position{}
+	}
 	p := s.position
 	p.Column++
 

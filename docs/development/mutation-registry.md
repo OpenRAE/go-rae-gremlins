@@ -19,7 +19,7 @@ The `internal/mutator` package keeps the `Type`, `Status`, and `Mutator` contrac
 | Token spec | `spec.go` | A spec that replaces the operator token from a fixed table. An optional check limits the operators that it selects. |
 | Logical spec | `spec.go` | The `INVERT_LOGICAL` spec: its token table and the `!x` to `!!x` edit. |
 | Expression edit helpers | `spec_expression.go` | Find a `!x` negation and apply the `!!x` edit for the logical spec. |
-| Operator context | `node.go` | The operator token, its unary or binary form, its operand facts, and the loop context of a `break`. |
+| Operator context | `node.go` | The operator token, the end of its source text, its unary or binary form, its operand facts, and the loop context of a `break`. |
 | Operand facts | `internal/typeinfo` | Loads the types of the scanned packages once. Gives the `+` and `+=` operators whose `-` form does not type-check, and the shift assignments whose count cannot be assigned. |
 | Built-in specs | `specs.go` | The registration list of the 14 built-in types, in candidate order. |
 | Extreme spec | `spec_function.go` | A Descartes spec. It adds one `return` statement before the statements of a function body. |
@@ -27,7 +27,7 @@ The `internal/mutator` package keeps the `Type`, `Status`, and `Mutator` contrac
 | Registry | `registry.go` | Validates the registration once and indexes the specs by operator token. Gives the eligible types of an operator, in registration order. |
 | Factory | `registry.go` | Binds a type, an operator, a package, and a parsed file into a `mutator.Mutator`. |
 | Parsed file | `mutant.go` | The shared AST of one source file, its physical name, the lock for its AST edits, and the file access in a worker copy. |
-| Mutant | `mutant.go` | The `mutator.Mutator` implementation: metadata, snippets, worker-file writes, byte restoration, and the candidate of the schema build. |
+| Mutant | `mutant.go` | The `mutator.Mutator` implementation: metadata with the reported start and end, snippets, worker-file writes, byte restoration, and the candidate of the schema build. |
 
 The engine keeps parsing, directives, build tags, coverage, diff filtering, enablement, status, dispatch, and cancellation.
 The executor keeps the worker directory, the test run, result classification, rollback, and discard.

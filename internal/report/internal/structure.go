@@ -42,6 +42,8 @@ type OutputFile struct {
 // Mutation represents a single mutation in the OutputResult data structure.
 // EquivalentReason is the review reason of the annotation that marks the
 // mutation as equivalent. It is absent when no annotation marks it.
+// EndLine and EndColumn are the position after the rewritten source text. They
+// are zero when the mutation has no end position.
 type Mutation struct {
 	Type             string `json:"type"`
 	Status           string `json:"status"`
