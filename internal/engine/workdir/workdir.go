@@ -216,9 +216,13 @@ func isGitIgnored(srcDir string) bool {
 }
 
 func gitOutput(dir string, args ...string) ([]byte, error) {
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		return nil, err
+	}
 	fixed := append([]string{"-C", dir, "--no-pager", "-c", "core.fsmonitor=false"}, args...)
-	//nolint:gosec // Fixed read-only git subcommands on operator-selected module root.
-	cmd := exec.CommandContext(context.Background(), "git", fixed...)
+	//nolint:gosec // Fixed read-only git subcommands using the resolved git executable.
+	cmd := exec.CommandContext(context.Background(), gitPath, fixed...)
 
 	return cmd.Output()
 }
