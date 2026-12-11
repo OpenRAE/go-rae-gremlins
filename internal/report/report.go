@@ -295,9 +295,9 @@ func checkReportDestination(name string) error {
 		return fmt.Errorf("impossible to create the report file %s: %w", name, err)
 	case !info.Mode().IsRegular():
 		return fmt.Errorf("impossible to create the report file %s: it is not a regular file", name)
+	default:
+		return nil
 	}
-
-	return nil
 }
 
 func (r *reportStatus) dryRunReport() {

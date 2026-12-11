@@ -25,6 +25,7 @@ import (
 	"github.com/OpenRAE/go-rae-gremlins/internal/coverage"
 	"github.com/OpenRAE/go-rae-gremlins/internal/engine"
 	"github.com/OpenRAE/go-rae-gremlins/internal/gomodule"
+	"github.com/OpenRAE/go-rae-gremlins/internal/mutator"
 )
 
 // TestFeatureRunKeepsTheSourceOnlyForTheHTMLReport checks that the mutants
@@ -59,14 +60,21 @@ func TestFeatureRunKeepsTheSourceOnlyForTheHTMLReport(t *testing.T) {
 				t.Fatal("Run() gave no mutants, want at least one")
 			}
 			for _, m := range res.Mutants {
-				s := m.Source()
-				if string(s.Text) != tc.wantText {
-					t.Errorf("Source().Text of %s = %q, want %q", m.Position(), s.Text, tc.wantText)
-				}
-				if tc.wantText != "" && s.File != fileName {
-					t.Errorf("Source().File of %s = %q, want %q", m.Position(), s.File, fileName)
-				}
+				checkKeptSource(t, m, fileName, tc.wantText)
 			}
 		})
+	}
+}
+
+// checkKeptSource checks the source of m. An empty wantText means that the
+// engine kept no source.
+func checkKeptSource(t *testing.T, m mutator.Mutator, fileName, wantText string) {
+	t.Helper()
+	s := m.Source()
+	if string(s.Text) != wantText {
+		t.Errorf("Source().Text of %s = %q, want %q", m.Position(), s.Text, wantText)
+	}
+	if wantText != "" && s.File != fileName {
+		t.Errorf("Source().File of %s = %q, want %q", m.Position(), s.File, fileName)
 	}
 }

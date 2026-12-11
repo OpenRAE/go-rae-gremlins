@@ -58,23 +58,27 @@ func TestRegressionJSONReportDoesNotWriteThroughLinks(t *testing.T) {
 
 			err := report.Do(report.Results{Mutants: []mutator.Mutator{m}})
 
-			if tc.wantErr && err == nil {
-				t.Error("Do() error = nil, want an error for the link")
+			if (err != nil) != tc.wantErr {
+				t.Errorf("Do() error = %v, want an error: %t", err, tc.wantErr)
 			}
-			if !tc.wantErr && err != nil {
-				t.Errorf("Do() error = %v, want nil", err)
-			}
-			//nolint:gosec // test code reading test files
-			data, err := os.ReadFile(victim)
-			if err != nil || string(data) != "keep" {
-				t.Errorf("linked file = %q, %v, want it unchanged", data, err)
-			}
+			checkLinkedFile(t, victim)
 			if tc.wantErr {
-				if diff := cmp.Diff(map[string]string{victim: "keep", output: "link to " + victim}, readDir(t, dir)); diff != "" {
+				want := map[string]string{victim: "keep", output: "link to " + victim}
+				if diff := cmp.Diff(want, readDir(t, dir)); diff != "" {
 					t.Errorf("files changed (-want +got):\n%s", diff)
 				}
 			}
 		})
+	}
+}
+
+// checkLinkedFile checks that the linked file victim keeps its content.
+func checkLinkedFile(t *testing.T, victim string) {
+	t.Helper()
+	//nolint:gosec // test code reading test files
+	data, err := os.ReadFile(victim)
+	if err != nil || string(data) != "keep" {
+		t.Errorf("linked file = %q, %v, want it unchanged", data, err)
 	}
 }
 

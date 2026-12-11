@@ -99,13 +99,16 @@ func TestFeatureHTMLReportMapsEachStatus(t *testing.T) {
 		wantReason string
 		reason     string
 	}{
-		mutator.Killed:      {wantStatus: "Killed"},
-		mutator.Lived:       {wantStatus: "Survived"},
-		mutator.NotCovered:  {wantStatus: "NoCoverage"},
-		mutator.NotViable:   {wantStatus: "CompileError"},
-		mutator.TimedOut:    {wantStatus: "Timeout"},
-		mutator.MemoryError: {wantStatus: "RuntimeError", wantReason: "Gremlins status: MEMORY ERROR. The test run passed the memory limit."},
-		mutator.Skipped:     {wantStatus: "Ignored", wantReason: "Gremlins status: SKIPPED."},
+		mutator.Killed:     {wantStatus: "Killed"},
+		mutator.Lived:      {wantStatus: "Survived"},
+		mutator.NotCovered: {wantStatus: "NoCoverage"},
+		mutator.NotViable:  {wantStatus: "CompileError"},
+		mutator.TimedOut:   {wantStatus: "Timeout"},
+		mutator.MemoryError: {
+			wantStatus: "RuntimeError",
+			wantReason: "Gremlins status: MEMORY ERROR. The test run passed the memory limit.",
+		},
+		mutator.Skipped: {wantStatus: "Ignored", wantReason: "Gremlins status: SKIPPED."},
 		mutator.Equivalent: {
 			wantStatus: "Ignored", reason: "same result",
 			wantReason: "Gremlins status: EQUIVALENT. Reason: same result",
@@ -148,13 +151,31 @@ func TestFeatureHTMLReportConvertsOffsetsToViewerPositions(t *testing.T) {
 		start, end mtePosition
 		whole      bool
 	}{
-		"ascii":                 {src: htmlSource, sub: ">=", start: mtePosition{3, 11}, end: mtePosition{3, 13}},
-		"two-byte character":    {src: "package p\n\nvar a = \"é\" < \"f\"\n", sub: "<", start: mtePosition{3, 13}, end: mtePosition{3, 14}},
-		"surrogate pair":        {src: "package p\n\nvar a = \"😀\" < \"f\"\n", sub: "<", start: mtePosition{3, 14}, end: mtePosition{3, 15}},
-		"tab":                   {src: "package p\n\nfunc f(x int) {\n\tx++\n}\n", sub: "++", start: mtePosition{4, 3}, end: mtePosition{4, 5}},
-		"carriage return":       {src: "package p\r\n\r\nvar a = 1 >= 2\r\n", sub: ">=", start: mtePosition{3, 11}, end: mtePosition{3, 13}},
-		"line separator":        {src: "package p\n\n// a b\nvar a = 1 >= 2\n", sub: ">=", start: mtePosition{4, 11}, end: mtePosition{4, 13}},
-		"range over many lines": {src: "package p\n\nfunc f() {\n\tprintln()\n}", whole: true, start: mtePosition{3, 1}, end: mtePosition{5, 2}},
+		"ascii": {src: htmlSource, sub: ">=", start: mtePosition{3, 11}, end: mtePosition{3, 13}},
+		"two-byte character": {
+			src: "package p\n\nvar a = \"é\" < \"f\"\n", sub: "<",
+			start: mtePosition{3, 13}, end: mtePosition{3, 14},
+		},
+		"surrogate pair": {
+			src: "package p\n\nvar a = \"😀\" < \"f\"\n", sub: "<",
+			start: mtePosition{3, 14}, end: mtePosition{3, 15},
+		},
+		"tab": {
+			src: "package p\n\nfunc f(x int) {\n\tx++\n}\n", sub: "++",
+			start: mtePosition{4, 3}, end: mtePosition{4, 5},
+		},
+		"carriage return": {
+			src: "package p\r\n\r\nvar a = 1 >= 2\r\n", sub: ">=",
+			start: mtePosition{3, 11}, end: mtePosition{3, 13},
+		},
+		"line separator": {
+			src: "package p\n\n// a b\nvar a = 1 >= 2\n", sub: ">=",
+			start: mtePosition{4, 11}, end: mtePosition{4, 13},
+		},
+		"range over many lines": {
+			src: "package p\n\nfunc f() {\n\tprintln()\n}", whole: true,
+			start: mtePosition{3, 1}, end: mtePosition{5, 2},
+		},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
@@ -177,13 +198,22 @@ func TestFeatureHTMLReportConvertsOffsetsToViewerPositions(t *testing.T) {
 
 func TestFeatureHTMLReportRejectsAnInvalidSource(t *testing.T) {
 	testCases := map[string]stubMutant{
-		"no source":           {status: mutator.Lived, mutantType: mutator.ArithmeticBase, position: fakePosition},
-		"end before start":    sourceMutant("p.go", htmlSource, 23, 21, mutator.ArithmeticBase, mutator.Lived),
-		"negative start":      sourceMutant("p.go", htmlSource, -1, 21, mutator.ArithmeticBase, mutator.Lived),
-		"end after the text":  sourceMutant("p.go", htmlSource, 21, len(htmlSource)+1, mutator.ArithmeticBase, mutator.Lived),
-		"start in a rune":     sourceMutant("p.go", "package p\n\nvar a = \"é\"\n", 21, 22, mutator.ArithmeticBase, mutator.Lived),
-		"end in a rune":       sourceMutant("p.go", "package p\n\nvar a = \"é\"\n", 19, 21, mutator.ArithmeticBase, mutator.Lived),
-		"invalid UTF-8 text":  sourceMutant("p.go", "package p\n\nvar a = \"\xff\" < 2\n", 24, 25, mutator.ArithmeticBase, mutator.Lived),
+		"no source":          {status: mutator.Lived, mutantType: mutator.ArithmeticBase, position: fakePosition},
+		"end before start":   sourceMutant("p.go", htmlSource, 23, 21, mutator.ArithmeticBase, mutator.Lived),
+		"negative start":     sourceMutant("p.go", htmlSource, -1, 21, mutator.ArithmeticBase, mutator.Lived),
+		"end after the text": sourceMutant("p.go", htmlSource, 21, len(htmlSource)+1, mutator.ArithmeticBase, mutator.Lived),
+		"start in a rune": sourceMutant(
+			"p.go", "package p\n\nvar a = \"é\"\n", 21,
+			22, mutator.ArithmeticBase, mutator.Lived,
+		),
+		"end in a rune": sourceMutant(
+			"p.go", "package p\n\nvar a = \"é\"\n", 19,
+			21, mutator.ArithmeticBase, mutator.Lived,
+		),
+		"invalid UTF-8 text": sourceMutant(
+			"p.go", "package p\n\nvar a = \"\xff\" < 2\n", 24,
+			25, mutator.ArithmeticBase, mutator.Lived,
+		),
 		"empty physical name": sourceMutant("", htmlSource, 21, 23, mutator.ArithmeticBase, mutator.Lived),
 	}
 	for name, m := range testCases {
@@ -294,7 +324,13 @@ func TestFeatureHTMLReportEmbedsThePinnedViewerOffline(t *testing.T) {
 		t.Fatal("report has no content security policy")
 	}
 	policy := html.UnescapeString(string(csp[1]))
-	for _, directive := range []string{"default-src 'none'", "connect-src 'none'", "base-uri 'none'", "form-action 'none'"} {
+	directives := []string{
+		"default-src 'none'",
+		"connect-src 'none'",
+		"base-uri 'none'",
+		"form-action 'none'",
+	}
+	for _, directive := range directives {
 		if !strings.Contains(policy, directive) {
 			t.Errorf("policy %q does not contain %q", policy, directive)
 		}
@@ -334,30 +370,43 @@ func TestFeatureHTMLReportShowsTheGremlinsMetrics(t *testing.T) {
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			statuses := []mutator.Status{mutator.Killed, mutator.Lived, mutator.NotCovered, mutator.TimedOut}
-			if tc.dryRun {
-				statuses = []mutator.Status{mutator.Runnable, mutator.Runnable, mutator.Runnable, mutator.NotCovered}
-			}
-			var ms []mutator.Mutator
-			for _, s := range statuses {
-				ms = append(ms, sourceMutant("p.go", htmlSource, 21, 23, mutator.ConditionalsBoundary, s))
-			}
 			isolateConfig(t)
 			configuration.Set(configuration.UnleashDryRunKey, tc.dryRun)
 
-			page := string(renderHTMLWithConfig(t, report.Results{Mutants: ms}))
+			page := string(renderHTMLWithConfig(t, report.Results{Mutants: metricsMutants(tc.dryRun)}))
 
-			for _, w := range tc.want {
-				if !strings.Contains(page, w) {
-					t.Errorf("report does not contain %q", w)
-				}
-			}
-			for _, w := range tc.notWant {
-				if strings.Contains(page, w) {
-					t.Errorf("report contains %q", w)
-				}
-			}
+			checkContains(t, page, tc.want, tc.notWant)
 		})
+	}
+}
+
+// metricsMutants returns the mutants of a full run or of a dry run.
+func metricsMutants(dryRun bool) []mutator.Mutator {
+	statuses := []mutator.Status{mutator.Killed, mutator.Lived, mutator.NotCovered, mutator.TimedOut}
+	if dryRun {
+		statuses = []mutator.Status{mutator.Runnable, mutator.Runnable, mutator.Runnable, mutator.NotCovered}
+	}
+	ms := make([]mutator.Mutator, 0, len(statuses))
+	for _, s := range statuses {
+		ms = append(ms, sourceMutant("p.go", htmlSource, 21, 23, mutator.ConditionalsBoundary, s))
+	}
+
+	return ms
+}
+
+// checkContains checks that page contains each text of want and no text of
+// notWant.
+func checkContains(t *testing.T, page string, want, notWant []string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(page, w) {
+			t.Errorf("report does not contain %q", w)
+		}
+	}
+	for _, w := range notWant {
+		if strings.Contains(page, w) {
+			t.Errorf("report contains %q", w)
+		}
 	}
 }
 
@@ -491,13 +540,21 @@ func TestFeatureHTMLReportRejectsAnUnsafeDestination(t *testing.T) {
 			if diff := cmp.Diff(before, readDir(t, srcDir)); diff != "" {
 				t.Errorf("source directory changed (-before +after):\n%s", diff)
 			}
-			if jsonOut != "" {
-				//nolint:gosec // test code reading test output file
-				if data, err := os.ReadFile(jsonOut); err == nil && string(data) != "old" {
-					t.Errorf("JSON report %q was written, want no write before the check", jsonOut)
-				}
-			}
+			checkNotWritten(t, jsonOut)
 		})
+	}
+}
+
+// checkNotWritten checks that the JSON report jsonOut is absent or keeps its
+// old content. An empty jsonOut means that there is no JSON report.
+func checkNotWritten(t *testing.T, jsonOut string) {
+	t.Helper()
+	if jsonOut == "" {
+		return
+	}
+	//nolint:gosec // test code reading test output file
+	if data, err := os.ReadFile(jsonOut); err == nil && string(data) != "old" {
+		t.Errorf("JSON report %q was written, want no write before the check", jsonOut)
 	}
 }
 

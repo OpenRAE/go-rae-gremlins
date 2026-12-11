@@ -79,7 +79,8 @@ var htmlTemplate = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 {{if .DryRun}}<p>Dry run: no mutant test ran. Gremlins mutations coverage: {{.Coverage}}.</p>
 {{else}}<p>Gremlins test efficacy: {{.Efficacy}}. Gremlins mutations coverage: {{.Coverage}}.</p>
 {{end}}<p>The Gremlins thresholds use these values.
-The viewer below calculates its mutation score with other rules: it counts TIMED OUT mutants as detected and NOT COVERED mutants as not detected.</p>
+The viewer below calculates its mutation score with other rules:
+it counts TIMED OUT mutants as detected and NOT COVERED mutants as not detected.</p>
 </header>
 <mutation-test-report-app title-postfix="Gremlins"></mutation-test-report-app>
 <footer>
@@ -320,15 +321,13 @@ func checkSource(sm sourceMutant, previous sourceLines) error {
 	switch {
 	case sm.src.File == "" || sm.src.Text == nil:
 		return fmt.Errorf("%s at %s has no source", sm.m.Type(), sm.m.Position())
-	case sm.src.File == previous.name:
-		if !bytes.Equal(sm.src.Text, previous.text) {
-			return fmt.Errorf("%s at %s: the mutants of %s have different sources", sm.m.Type(), sm.m.Position(), sm.src.File)
-		}
-	case !utf8.Valid(sm.src.Text):
+	case sm.src.File == previous.name && !bytes.Equal(sm.src.Text, previous.text):
+		return fmt.Errorf("%s at %s: the mutants of %s have different sources", sm.m.Type(), sm.m.Position(), sm.src.File)
+	case sm.src.File != previous.name && !utf8.Valid(sm.src.Text):
 		return fmt.Errorf("source %s is not valid UTF-8", sm.src.File)
+	default:
+		return nil
 	}
-
-	return nil
 }
 
 // sourceLines gives the viewer positions in the source of one file. Only a
@@ -412,9 +411,9 @@ func viewerStatus(m mutator.Mutator) (status, reason string) {
 		return "Ignored", "Gremlins status: EQUIVALENT. Reason: " + m.EquivalentReason()
 	case mutator.Runnable:
 		return "Pending", ""
+	default:
+		panic(fmt.Sprintf("viewerStatus: unknown mutant status %v", m.Status()))
 	}
-
-	panic("this should not happen")
 }
 
 func percent(v float64) string {
