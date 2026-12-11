@@ -137,11 +137,6 @@ func TestUnleash(t *testing.T) {
 			defValue:  "",
 		},
 		{
-			name:     "html-report",
-			flagType: stringType,
-			defValue: "",
-		},
-		{
 			name:     "remove-self-assignments",
 			flagType: boolType,
 			defValue: falseValue,
@@ -590,6 +585,23 @@ func newUnleashWorkspace(t *testing.T) string {
 	}
 
 	return workspace
+}
+
+func TestFeatureUnleashRegistersHTMLReportFlag(t *testing.T) {
+	c, err := newUnleashCmd(context.Background())
+	if err != nil {
+		t.Fatalf("newUnleashCmd() = %v, want nil", err)
+	}
+	f := c.cmd.Flags().Lookup("html-report")
+	if f == nil {
+		t.Fatal("flag html-report is not registered")
+	}
+	if got := f.Value.Type(); got != stringType {
+		t.Errorf("html-report type = %q, want %q", got, stringType)
+	}
+	if f.DefValue != "" {
+		t.Errorf("html-report default = %q, want empty", f.DefValue)
+	}
 }
 
 func TestFeatureUnleashRegistersMemoryBudgetFlag(t *testing.T) {

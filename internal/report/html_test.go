@@ -501,7 +501,7 @@ func TestFeatureHTMLReportRejectsAnUnsafeDestination(t *testing.T) {
 	}
 }
 
-func TestRegressionHTMLReportReturnsWriteErrors(t *testing.T) {
+func TestFeatureHTMLReportReturnsWriteErrors(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "missing-parent", "report.html")
 	isolateConfig(t)
 	configuration.Set(configuration.UnleashHTMLReportKey, output)
@@ -601,45 +601,7 @@ func initSilentLog(t *testing.T) {
 	t.Cleanup(log.Reset)
 }
 
-func writeFile(t *testing.T, name, data string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-		t.Fatalf("create %s: %v", filepath.Dir(name), err)
-	}
-	if err := os.WriteFile(name, []byte(data), 0o600); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-}
-
-// readDir returns the content of each file under dir by path, and the
-// target of each symbolic link. It does not follow links.
-func readDir(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	files := map[string]string{}
-	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(p)
-			files[p] = "link to " + target
-
-			return err
-		}
-		//nolint:gosec // test code reading test files
-		data, err := os.ReadFile(p)
-		files[p] = string(data)
-
-		return err
-	})
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
-	}
-
-	return files
-}
-
-func TestRegressionHTMLReportRejectsFileNamesThatTheViewerMerges(t *testing.T) {
+func TestFeatureHTMLReportRejectsFileNamesThatTheViewerMerges(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "report.html")
 	isolateConfig(t)
 	configuration.Set(configuration.UnleashHTMLReportKey, output)
@@ -659,96 +621,57 @@ func TestRegressionHTMLReportRejectsFileNamesThatTheViewerMerges(t *testing.T) {
 	}
 }
 
-// TestRegressionReportsDoNotWriteThroughLinks checks that neither report
-// writes through a symbolic link or into another link of a hard-linked file,
-// and that Gremlins rejects aliases of the two destinations before it writes
-// either report.
-func TestRegressionReportsDoNotWriteThroughLinks(t *testing.T) {
-	type paths struct{ json, html, victim string }
+// TestFeatureHTMLReportRejectsLinksAndAliases checks that the HTML report
+// does not write through a symbolic link, and that Gremlins rejects aliases of
+// the two destinations before it writes either report.
+func TestFeatureHTMLReportRejectsLinksAndAliases(t *testing.T) {
+	type paths struct{ json, html string }
 	symlink := func(t *testing.T, target, name string) {
 		t.Helper()
 		if err := os.Symlink(target, name); err != nil {
 			t.Skipf("symbolic links are not available: %v", err)
 		}
 	}
-	testCases := map[string]struct {
-		setup   func(t *testing.T, dir string) paths
-		wantErr bool
-	}{
-		"JSON report at a symbolic link": {
-			setup: func(t *testing.T, dir string) paths {
-				t.Helper()
-				victim := filepath.Join(dir, "victim")
-				writeFile(t, victim, "keep")
-				symlink(t, victim, filepath.Join(dir, "out.json"))
+	testCases := map[string]func(t *testing.T, dir string) paths{
+		"HTML report at a symbolic link": func(t *testing.T, dir string) paths {
+			t.Helper()
+			victim := filepath.Join(dir, "victim")
+			writeFile(t, victim, "keep")
+			symlink(t, victim, filepath.Join(dir, "out.html"))
 
-				return paths{json: filepath.Join(dir, "out.json"), victim: victim}
-			},
-			wantErr: true,
+			return paths{html: filepath.Join(dir, "out.html")}
 		},
-		"HTML report at a symbolic link": {
-			setup: func(t *testing.T, dir string) paths {
-				t.Helper()
-				victim := filepath.Join(dir, "victim")
-				writeFile(t, victim, "keep")
-				symlink(t, victim, filepath.Join(dir, "out.html"))
+		"HTML report at a directory": func(t *testing.T, dir string) paths {
+			t.Helper()
+			out := filepath.Join(dir, "out.html")
+			if err := os.Mkdir(out, 0o700); err != nil {
+				t.Fatalf("create %s: %v", out, err)
+			}
 
-				return paths{html: filepath.Join(dir, "out.html"), victim: victim}
-			},
-			wantErr: true,
+			return paths{html: out}
 		},
-		"HTML report at a directory": {
-			setup: func(t *testing.T, dir string) paths {
-				t.Helper()
-				out := filepath.Join(dir, "out.html")
-				if err := os.Mkdir(out, 0o700); err != nil {
-					t.Fatalf("create %s: %v", out, err)
-				}
+		"HTML report at a dangling link to the new JSON report": func(t *testing.T, dir string) paths {
+			t.Helper()
+			jsonOut := filepath.Join(dir, "out.json")
+			symlink(t, jsonOut, filepath.Join(dir, "out.html"))
 
-				return paths{html: out}
-			},
-			wantErr: true,
+			return paths{json: jsonOut, html: filepath.Join(dir, "out.html")}
 		},
-		"HTML report at a dangling link to the new JSON report": {
-			setup: func(t *testing.T, dir string) paths {
-				t.Helper()
-				jsonOut := filepath.Join(dir, "out.json")
-				symlink(t, jsonOut, filepath.Join(dir, "out.html"))
+		"new reports in one directory by two names": func(t *testing.T, dir string) paths {
+			t.Helper()
+			reports := filepath.Join(dir, "reports")
+			if err := os.Mkdir(reports, 0o700); err != nil {
+				t.Fatalf("create %s: %v", reports, err)
+			}
+			symlink(t, reports, filepath.Join(dir, "alias"))
 
-				return paths{json: jsonOut, html: filepath.Join(dir, "out.html")}
-			},
-			wantErr: true,
-		},
-		"new reports in one directory by two names": {
-			setup: func(t *testing.T, dir string) paths {
-				t.Helper()
-				reports := filepath.Join(dir, "reports")
-				if err := os.Mkdir(reports, 0o700); err != nil {
-					t.Fatalf("create %s: %v", reports, err)
-				}
-				symlink(t, reports, filepath.Join(dir, "alias"))
-
-				return paths{json: filepath.Join(reports, "out"), html: filepath.Join(dir, "alias", "out")}
-			},
-			wantErr: true,
-		},
-		"hard-linked JSON report": {
-			setup: func(t *testing.T, dir string) paths {
-				t.Helper()
-				victim := filepath.Join(dir, "victim")
-				writeFile(t, victim, "keep")
-				if err := os.Link(victim, filepath.Join(dir, "out.json")); err != nil {
-					t.Skipf("hard links are not available: %v", err)
-				}
-
-				return paths{json: filepath.Join(dir, "out.json"), victim: victim}
-			},
+			return paths{json: filepath.Join(reports, "out"), html: filepath.Join(dir, "alias", "out")}
 		},
 	}
-	for name, tc := range testCases {
+	for name, setup := range testCases {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			p := tc.setup(t, dir)
+			p := setup(t, dir)
 			isolateConfig(t)
 			configuration.Set(configuration.UnleashOutputKey, p.json)
 			configuration.Set(configuration.UnleashHTMLReportKey, p.html)
@@ -758,21 +681,11 @@ func TestRegressionReportsDoNotWriteThroughLinks(t *testing.T) {
 
 			err := report.Do(report.Results{Mutants: []mutator.Mutator{m}})
 
-			if tc.wantErr {
-				if err == nil {
-					t.Error("Do() error = nil, want an error for the destination")
-				}
-				if diff := cmp.Diff(before, readDir(t, dir)); diff != "" {
-					t.Errorf("files changed (-before +after):\n%s", diff)
-				}
-
-				return
+			if err == nil {
+				t.Error("Do() error = nil, want an error for the destination")
 			}
-			if err != nil {
-				t.Fatalf("Do() error = %v, want nil", err)
-			}
-			if data, err := os.ReadFile(p.victim); err != nil || string(data) != "keep" {
-				t.Errorf("linked file = %q, %v, want it unchanged", data, err)
+			if diff := cmp.Diff(before, readDir(t, dir)); diff != "" {
+				t.Errorf("files changed (-before +after):\n%s", diff)
 			}
 		})
 	}
