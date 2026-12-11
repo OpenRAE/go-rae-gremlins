@@ -86,6 +86,8 @@ linters:
             - github.com/hako/durafmt$
             - github.com/hectane/go-acl$
             - github.com/mitchellh/go-homedir$
+            # Test only: checks the HTML report payload against its schema.
+            - github.com/santhosh-tekuri/jsonschema/v6$
             - github.com/spf13/cobra$
             - github.com/spf13/pflag$
             - github.com/spf13/viper$

@@ -61,6 +61,9 @@ type Engine struct {
 	pkgNames map[string]map[string]pkgNames
 	module   gomodule.GoModule
 	logger   report.MutantLogger
+	// keepSource keeps the original source of each parsed file for the HTML
+	// report. Run sets it from the configuration.
+	keepSource bool
 }
 
 // CodeData is used to check if the mutant should be executed.
@@ -125,6 +128,7 @@ func (mu *Engine) Run(ctx context.Context) (report.Results, error) {
 
 	mu.mutantStream = make(chan mutator.Mutator)
 	mu.pkgNames = make(map[string]map[string]pkgNames)
+	mu.keepSource = configuration.Get[string](configuration.UnleashHTMLReportKey) != ""
 	discoverErr := make(chan error, 1)
 	go func() {
 		defer close(mu.mutantStream)
@@ -136,6 +140,7 @@ func (mu *Engine) Run(ctx context.Context) (report.Results, error) {
 	err := <-discoverErr
 	res.Elapsed = time.Since(start)
 	res.Module = mu.module.Name
+	res.SourceDir = filepath.Join(mu.module.Root, mu.module.CallingDir)
 
 	var errs []error
 	if err != nil {
@@ -223,7 +228,7 @@ func (mu *Engine) runOnFile(ctx context.Context, fileName string) error {
 		return err
 	}
 	sf := &sourceFile{
-		parsedFile: &parsedFile{set: set, file: file, name: fileName},
+		parsedFile: &parsedFile{set: set, file: file, name: fileName, text: mu.sourceText(src)},
 		directives: dirs,
 		pkg:        mu.pkgName(fileName),
 		cov:        newFileCoverage(set, file, mu.codeData.Cov, built),
@@ -257,6 +262,16 @@ func (mu *Engine) runOnFile(ctx context.Context, fileName string) error {
 	}
 
 	return nil
+}
+
+// sourceText returns src when the run keeps the source for the HTML report,
+// or nil.
+func (mu *Engine) sourceText(src []byte) []byte {
+	if !mu.keepSource {
+		return nil
+	}
+
+	return src
 }
 
 // fileFacts returns the operand facts of the parsed file by position.

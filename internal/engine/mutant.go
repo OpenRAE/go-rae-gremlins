@@ -46,6 +46,9 @@ type parsedFile struct {
 	// directory of the module. It is the physical name: //line directives
 	// do not change it.
 	name string
+	// text is the original source of the file. It is nil when the run
+	// writes no HTML report, because only that report needs it.
+	text []byte
 	// mu serializes the AST edits of the mutants of the file. Mutants of
 	// different files apply in parallel.
 	mu sync.Mutex
@@ -316,6 +319,24 @@ func (m *mutant) resetOrigFile() {
 // OrigSnippet returns the original code snippet around the mutation point.
 func (m *mutant) OrigSnippet() []byte {
 	return m.origSnippet
+}
+
+// Source returns the original source of the file and the byte range of the
+// source text that the mutant rewrites. The offsets come from the token file,
+// so //line directives do not change them. It returns the zero Source when the
+// engine did not keep the source.
+func (m *mutant) Source() mutator.Source {
+	if m.src.text == nil {
+		return mutator.Source{}
+	}
+	tf := m.src.set.File(m.node.TokPos)
+
+	return mutator.Source{
+		File:  m.src.name,
+		Text:  m.src.text,
+		Start: tf.Offset(m.node.TokPos),
+		End:   tf.Offset(m.node.TokEnd),
+	}
 }
 
 // MutatedSnippet returns the mutated code snippet around the mutation point.

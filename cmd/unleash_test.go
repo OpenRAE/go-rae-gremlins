@@ -137,6 +137,11 @@ func TestUnleash(t *testing.T) {
 			defValue:  "",
 		},
 		{
+			name:     "html-report",
+			flagType: stringType,
+			defValue: "",
+		},
+		{
 			name:     "remove-self-assignments",
 			flagType: boolType,
 			defValue: falseValue,
@@ -520,6 +525,40 @@ func TestRegressionUnleashFailsWhenReportCannotBeWritten(t *testing.T) {
 	err := runUnleash(context.Background())(nil, []string{modDir})
 	if err == nil || !strings.Contains(err.Error(), output) {
 		t.Errorf("runUnleash(%q) error = %v, want an error that names %q", modDir, err, output)
+	}
+}
+
+// TestFeatureUnleashWritesTheHTMLReport checks that a run writes the HTML
+// report with the original source of each file that has a mutant, by its
+// path relative to the scanned directory.
+func TestFeatureUnleashWritesTheHTMLReport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the go command on a temporary module")
+	}
+	workspace := newUnleashWorkspace(t)
+	configuration.Reset()
+	t.Cleanup(configuration.Reset)
+	if err := configuration.Init([]string{t.TempDir()}); err != nil {
+		t.Fatalf("configuration.Init error = %v, want nil", err)
+	}
+	output := filepath.Join(t.TempDir(), "report.html")
+	configuration.Set(configuration.UnleashDryRunKey, true)
+	configuration.Set(configuration.MutantTypeEnabledKey(mutator.ConditionalsBoundary), true)
+	configuration.Set(configuration.UnleashHTMLReportKey, output)
+
+	modDir := filepath.Join(workspace, workspaceModule)
+	if err := runUnleash(context.Background())(nil, []string{modDir}); err != nil {
+		t.Fatalf("runUnleash(%q) error = %v, want nil", modDir, err)
+	}
+
+	//nolint:gosec // test code reading test output file
+	page, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("read HTML report: %v", err)
+	}
+	source := `"pkg/pkg.go":{"language":"go","source":"package pkg\n\nfunc Less(a, b int) bool { return a \u003c b }\n"`
+	if !strings.Contains(string(page), source) {
+		t.Errorf("HTML report does not contain the source of pkg/pkg.go as %s", source)
 	}
 }
 

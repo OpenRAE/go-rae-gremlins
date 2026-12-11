@@ -300,6 +300,10 @@ func (fakeMutant) MutatedSnippet() []byte {
 	panic("not used in test")
 }
 
+func (fakeMutant) Source() mutator.Source {
+	return mutator.Source{}
+}
+
 func (fakeMutant) EquivalentReason() string {
 	panic("not used in test")
 }

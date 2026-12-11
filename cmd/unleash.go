@@ -64,6 +64,7 @@ const (
 	paramOutputStatuses     = "output-statuses"
 	paramOutputDiffStatuses = "output-diff-statuses"
 	paramOutput             = "output"
+	paramHTMLReport         = "html-report"
 	paramIntegrationMode    = "integration"
 	paramSchemata           = "schemata"
 	paramTestSelection      = "test-selection"
@@ -483,6 +484,10 @@ func unleashFlags() []*flags.Flag {
 		{
 			Name: paramOutput, CfgKey: configuration.UnleashOutputKey, Shorthand: "o", DefaultV: "",
 			Usage: "set the output file for machine readable results",
+		},
+		{
+			Name: paramHTMLReport, CfgKey: configuration.UnleashHTMLReportKey, DefaultV: "",
+			Usage: "write an HTML report to this file. It contains the source of each file with a mutant",
 		},
 		{
 			Name: paramIntegrationMode, CfgKey: configuration.UnleashIntegrationMode, Shorthand: "i", DefaultV: false,

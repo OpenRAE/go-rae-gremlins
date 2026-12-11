@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "issue": 10,
+  "summary": "Add one opt-in --html-report / unleash.html-report string destination with an empty default. Reuse existing flag bindings, typed configuration validation, editor schema, report aggregation, error handling, and threshold assessment. Internal report projects completed mutants into the pinned mutation-testing-elements schema and embeds its standalone viewer in one local HTML file. Retain original source once per reported file only when enabled; expose one typed original-source descriptor through the existing mutator contract, with physical filename and byte offsets captured before dispatch. Convert offsets to viewer coordinates without changing adjusted legacy JSON positions. Preserve JSON, defaults, status semantics, cancellation, and exit codes. Keep all existing packages, production dependencies, models, and baselines. See docs/development/html-report-preflight.md for security boundaries, status mapping, viewer provenance, optional exact replacements, policy-size constraint, and evidence obligations. Policies: the trailing-whitespace and end-of-file hooks exclude the vendored viewer, so its bytes match the published file; depguard approves github.com/santhosh-tekuri/jsonschema/v6 for the schema test. Decision: docs/adr/0014-html-report.md. The go-archcheck model adds the test-only module to the report layer and component (architecture/designs/0004-html-report-schema-check.md).",
+  "changes": [
+    {
+      "package": "cmd",
+      "imports": [
+        "cmd/internal/flags",
+        "internal/configuration",
+        "internal/coverage",
+        "internal/deps",
+        "internal/diff",
+        "internal/engine",
+        "internal/engine/workdir",
+        "internal/exclusion",
+        "internal/gomodule",
+        "internal/log",
+        "internal/mutator",
+        "internal/report",
+        "internal/typeinfo"
+      ]
+    },
+    {
+      "package": "internal/configuration",
+      "imports": [
+        "internal/mutator"
+      ]
+    },
+    {
+      "package": "internal/engine",
+      "imports": [
+        "internal/configuration",
+        "internal/coverage",
+        "internal/diff",
+        "internal/engine/workdir",
+        "internal/engine/workerpool",
+        "internal/exclusion",
+        "internal/gomodule",
+        "internal/log",
+        "internal/mutator",
+        "internal/process",
+        "internal/report",
+        "internal/schemata",
+        "internal/typeinfo"
+      ]
+    },
+    {
+      "package": "internal/mutator"
+    },
+    {
+      "package": "internal/report",
+      "imports": [
+        "internal/configuration",
+        "internal/execution",
+        "internal/log",
+        "internal/mutator",
+        "internal/report/internal"
+      ]
+    },
+    {
+      "package": "internal/report/internal"
+    },
+    {
+      "package": "internal/engine/workerpool"
+    }
+  ],
+  "contracts": [
+    "cli",
+    "configuration",
+    "schema",
+    "report",
+    "exit_codes"
+  ],
+  "contract_changes": {
+    "cli": "compatible",
+    "configuration": "compatible",
+    "schema": "compatible",
+    "report": "compatible",
+    "exit_codes": "compatible"
+  },
+  "trust_boundaries": "The approved opt-in adds original source text to a private local HTML artifact viewed in a local browser. Source snapshots flow from existing physical discovery through completed mutants, not report-side file reads or adjusted //line names. All source-derived strings remain data through HTML-safe JSON and fixed bootstrap code. The pinned viewer is embedded with provenance and redistribution notices; no network fetch, source upload, automatic browser process, telemetry, auth input, credential access, child argv, or child environment is added. Reuse existing configuration shape checks, error/log paths, worker access confinement, and exit thresholds. Reject destination aliases before truncation and never overwrite reported source. The existing modeled development and delivery trust boundaries remain unchanged; their destination declarations do not authorize runtime transfers or publication. Bundle size, notices, schema validity, offline browser behavior, and embedding safety must be verified before delivery. Any needed large-file hook exception requires a separate explicit narrow decision and updated policy coverage; none is approved here.",
+  "trust_changes": {
+    "development_checks": {
+      "destinations": [
+        "local",
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": [
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": [
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": [
+        "existing-ci"
+      ],
+      "network": false,
+      "execute_source": false
+    }
+  },
+  "conflicts": [],
+  "policies": [
+    "hooks",
+    "lint"
+  ]
+}

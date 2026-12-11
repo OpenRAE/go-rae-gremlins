@@ -617,3 +617,71 @@ func TestFeatureMutantEndPositionStaysAfterApply(t *testing.T) {
 		t.Errorf("EndPosition() after Rollback() = %s, want %s", got, want)
 	}
 }
+
+// TestFeatureMutantSource checks that Source gives the physical file, the
+// original text, and the byte range that the mutant rewrites. //line
+// directives do not change them, and Apply and Rollback do not change them.
+func TestFeatureMutantSource(t *testing.T) {
+	t.Parallel()
+
+	testCases := map[string]struct {
+		src        string
+		tok        token.Token
+		mt         mutator.Type
+		start, end int
+	}{
+		"binary operator": {
+			src: "package p\n\nvar a = 1 >= 2\n",
+			tok: token.GEQ, mt: mutator.ConditionalsBoundary, start: 21, end: 23,
+		},
+		"operator after a multi-byte character": {
+			src: "package p\n\nvar a = \"é\" < \"f\"\n",
+			tok: token.LSS, mt: mutator.ConditionalsBoundary, start: 24, end: 25,
+		},
+		"operator after a line directive": {
+			src: "package p\n\nfunc f(a int) int {\n//line other.go:100\n\treturn a * 2\n}\n",
+			tok: token.MUL, mt: mutator.ArithmeticBase, start: 61, end: 62,
+		},
+		"function": {
+			src: "package p\n\nfunc f() {\n\tprintln()\n}\n",
+			tok: token.FUNC, mt: mutator.ExtremeVoid, start: 11, end: 34,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			pf := parseSource(t, sourceFileName, tc.src)
+			pf.text = []byte(tc.src)
+			m := builtins.newMutant(pf, "example.com/test", operatorsOf(t, pf, tc.tok)[0], tc.mt)
+			m.SetWorkdir(writeSource(t, sourceFileName, tc.src))
+			want := mutator.Source{File: sourceFileName, Text: []byte(tc.src), Start: tc.start, End: tc.end}
+
+			if diff := cmp.Diff(want, m.Source()); diff != "" {
+				t.Errorf("Source() mismatch (-want +got):\n%s", diff)
+			}
+			if err := m.Apply(); err != nil {
+				t.Fatalf("Apply() error = %v", err)
+			}
+			if err := m.Rollback(); err != nil {
+				t.Fatalf("Rollback() error = %v", err)
+			}
+			if diff := cmp.Diff(want, m.Source()); diff != "" {
+				t.Errorf("Source() after Apply and Rollback mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestFeatureMutantSourceIsZeroWithoutText checks that a mutant of a file
+// whose text the engine did not keep has no source.
+func TestFeatureMutantSourceIsZeroWithoutText(t *testing.T) {
+	t.Parallel()
+
+	pf := parseSource(t, sourceFileName, "package p\n\nvar a = 1 >= 2\n")
+	m := builtins.newMutant(pf, "example.com/test", operatorsOf(t, pf, token.GEQ)[0], mutator.ConditionalsBoundary)
+
+	if diff := cmp.Diff(mutator.Source{}, m.Source()); diff != "" {
+		t.Errorf("Source() mismatch (-want +got):\n%s", diff)
+	}
+}

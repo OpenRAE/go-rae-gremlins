@@ -17,11 +17,13 @@ repos:
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
     hooks:
       # The testdata files are test inputs. Their exact bytes are part of the tests.
+      # The viewer files are unchanged upstream files. Their exact bytes match
+      # the published package.
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
-        exclude: (^|/)testdata/
+        exclude: ((^|/)testdata/|^internal/report/viewer/)
       - id: end-of-file-fixer
-        exclude: (^|/)testdata/
+        exclude: ((^|/)testdata/|^internal/report/viewer/)
       - id: check-yaml
         args: [--unsafe]
       - id: check-json

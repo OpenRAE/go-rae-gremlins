@@ -43,6 +43,7 @@ const (
 	UnleashDescartesKey           = "unleash.descartes"
 	UnleashOutputStatusesKey      = "unleash.output-statuses"
 	UnleashOutputKey              = "unleash.output"
+	UnleashHTMLReportKey          = "unleash.html-report"
 	UnleashTagsKey                = "unleash.tags"
 	UnleashCoverPkgKey            = "unleash.coverpkg"
 	UnleashCoverageProfileKey     = "unleash.coverage-profile"
@@ -329,6 +330,7 @@ func typedKeys() map[string]func(any) error {
 		UnleashDescartesKey:           checkBool,
 		UnleashOutputStatusesKey:      checkString,
 		UnleashOutputKey:              checkString,
+		UnleashHTMLReportKey:          checkString,
 		UnleashTagsKey:                checkString,
 		UnleashCoverPkgKey:            checkString,
 		UnleashCoverageProfileKey:     checkString,

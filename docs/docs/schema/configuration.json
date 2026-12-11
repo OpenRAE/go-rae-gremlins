@@ -161,6 +161,15 @@
             "output.json"
           ]
         },
+        "html-report": {
+          "title": "HTML report",
+          "description": "The file for the HTML report. Empty writes no HTML report. The report contains the source of each file that has a mutant",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "gremlins-report.html"
+          ]
+        },
         "output-statuses": {
           "title": "Output statuses",
           "description": "Prints only the mutants with these statuses to the console: l LIVED, c NOT COVERED, t TIMED OUT, m MEMORY ERROR, k KILLED, v NOT VIABLE, s SKIPPED, r RUNNABLE, e EQUIVALENT. Empty prints all. Gremlins ignores an invalid filter with a warning. The JSON output does not change",

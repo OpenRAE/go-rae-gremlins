@@ -250,6 +250,10 @@ func (*mutantStub) MutatedSnippet() []byte {
 	return nil
 }
 
+func (*mutantStub) Source() mutator.Source {
+	return mutator.Source{}
+}
+
 func (*mutantStub) EquivalentReason() string {
 	return ""
 }
