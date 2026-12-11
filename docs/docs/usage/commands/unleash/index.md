@@ -609,10 +609,10 @@ The file has one JSON object on one line. This example is formatted for reading:
     {
       "file_name": "discount.go",
       "mutations": [
-        {"type": "CONDITIONALS_BOUNDARY", "status": "LIVED", "line": 6, "column": 11},
-        {"type": "CONDITIONALS_NEGATION", "status": "KILLED", "line": 6, "column": 11},
-        {"type": "ARITHMETIC_BASE", "status": "KILLED", "line": 7, "column": 16},
-        {"type": "ARITHMETIC_BASE", "status": "KILLED", "line": 7, "column": 23}
+        {"type": "CONDITIONALS_BOUNDARY", "status": "LIVED", "line": 6, "column": 11, "end_line": 6, "end_column": 13},
+        {"type": "CONDITIONALS_NEGATION", "status": "KILLED", "line": 6, "column": 11, "end_line": 6, "end_column": 13},
+        {"type": "ARITHMETIC_BASE", "status": "KILLED", "line": 7, "column": 16, "end_line": 7, "end_column": 17},
+        {"type": "ARITHMETIC_BASE", "status": "KILLED", "line": 7, "column": 23, "end_line": 7, "end_column": 24}
       ]
     }
   ],
@@ -637,13 +637,27 @@ The file has one JSON object on one line. This example is formatted for reading:
 | --- | --- |
 | `go_module` | The module path. |
 | `files` | Each file with mutants. `file_name` is relative to the scanned directory. |
-| `mutations` | Each mutant of the file: `type`, `status`, `line`, and `column`. A mutant with an [equivalent annotation](../../equivalent-mutants.md) also has `equivalent_reason`. |
+| `mutations` | Each mutant of the file: `type`, `status`, and its [range](#mutant-range-in-the-report) in `line`, `column`, `end_line`, and `end_column`. A mutant with an [equivalent annotation](../../equivalent-mutants.md) also has `equivalent_reason`. |
 | `test_efficacy` | The [test efficacy](#threshold-efficacy) as a percentage. |
 | `mutations_coverage` | The [mutant coverage](#threshold-mutant-coverage) as a percentage. |
 | `mutants_total` | The sum of the killed, lived, and not viable mutants. |
 | `mutants_killed`, `mutants_lived`, `mutants_not_viable`, `mutants_not_covered`, `mutants_equivalent` | The number of mutants with each status. |
 | `elapsed_time` | The time of the mutant tests, in seconds. |
 | `mutator_statistics` | The number of mutants of each mutation type, with all statuses. A type without mutants is not in the object. |
+
+#### Mutant range in the report
+
+`line` and `column` give the start of the source text that the mutant changes. `end_line` and `end_column` give the position immediately after it.
+Columns count bytes from the start of the line, and the first column is 1.
+
+| Mutant | Range |
+| --- | --- |
+| An operator | Only the operator. For example, the `>=` in column 11 ends at column 13. |
+| A `break` or `continue` | Only the keyword, without the label. |
+| An [extreme mutation](../../mutations/index.md#descartes-extreme-mutations) of a function | The full function, from the `func` keyword to the closing brace. |
+
+A `//line` directive changes the reported position.
+When a directive in a function puts its end in a different file or before its start, `end_line` and `end_column` are 0.
 
 ### Remove self-assignments
 

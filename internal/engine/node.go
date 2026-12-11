@@ -35,6 +35,10 @@ type NodeToken struct {
 	fn      *funcCandidate
 	owner   *ast.FuncDecl
 	TokPos  token.Pos
+	// TokEnd is the position after the source text that a mutant rewrites:
+	// the operator token, or the full declaration of a function candidate.
+	// The workers edit the shared AST, so it is set when the node is created.
+	TokEnd token.Pos
 	// facts are the operand facts of the operator from its types.
 	facts typeinfo.Fact
 	// continuable reports whether a continue statement with the label of
@@ -89,6 +93,7 @@ func NewTokenNode(n ast.Node) (*NodeToken, bool) {
 		tok:     tok,
 		operand: operand,
 		TokPos:  pos,
+		TokEnd:  pos + token.Pos(len(tok.String())),
 	}, true
 }
 
@@ -110,7 +115,7 @@ func (n *NodeToken) SetTok(t token.Token) {
 // newFuncToken returns the function candidate of decl in a file where the
 // names pkg hide predeclared identifiers.
 func newFuncToken(decl *ast.FuncDecl, pkg pkgNames) *NodeToken {
-	return &NodeToken{fn: newFuncCandidate(decl, pkg), owner: decl, TokPos: decl.Pos()}
+	return &NodeToken{fn: newFuncCandidate(decl, pkg), owner: decl, TokPos: decl.Pos(), TokEnd: decl.End()}
 }
 
 // coverPos returns the position that the coverage profile must show to cover

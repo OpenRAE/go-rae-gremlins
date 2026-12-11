@@ -503,3 +503,117 @@ func TestFeatureExtremeSnippetShowsTheAddedReturn(t *testing.T) {
 		t.Errorf("OrigSnippet() = %q, want the first body statement", got)
 	}
 }
+
+// TestFeatureMutantEndPosition checks that the range of a mutant starts at its
+// position and ends just past the source text that it rewrites.
+func TestFeatureMutantEndPosition(t *testing.T) {
+	t.Parallel()
+
+	const lineThreeStart = "sourceFile.go:3:1"
+	testCases := map[string]struct {
+		src       string
+		wantStart string
+		wantEnd   string
+		mt        mutator.Type
+		tok       token.Token
+	}{
+		"binary operator": {
+			src: "package p\n\nvar a = 1 >= 2\n",
+			tok: token.GEQ, mt: mutator.ConditionalsBoundary,
+			wantStart: "sourceFile.go:3:11", wantEnd: "sourceFile.go:3:13",
+		},
+		"operator after a multi-byte character": {
+			src: "package p\n\nvar a = \"é\" < \"f\"\n",
+			tok: token.LSS, mt: mutator.ConditionalsBoundary,
+			wantStart: "sourceFile.go:3:14", wantEnd: "sourceFile.go:3:15",
+		},
+		"negation": {
+			src: "package p\n\nfunc f(x bool) bool { return !x }\n",
+			tok: token.NOT, mt: mutator.InvertLogical,
+			wantStart: "sourceFile.go:3:30", wantEnd: "sourceFile.go:3:31",
+		},
+		"assignment": {
+			src: "package p\n\nfunc f(x int) {\n\tx &^= 1\n}\n",
+			tok: token.AND_NOT_ASSIGN, mt: mutator.RemoveSelfAssignments,
+			wantStart: "sourceFile.go:4:4", wantEnd: "sourceFile.go:4:7",
+		},
+		"increment": {
+			src: "package p\n\nfunc f(x int) {\n\tx++\n}\n",
+			tok: token.INC, mt: mutator.IncrementDecrement,
+			wantStart: "sourceFile.go:4:3", wantEnd: "sourceFile.go:4:5",
+		},
+		"break with a label": {
+			src: "package p\n\nfunc f() {\nl:\n\tfor {\n\t\tbreak l\n\t}\n}\n",
+			tok: token.BREAK, mt: mutator.InvertLoopCtrl,
+			wantStart: "sourceFile.go:6:3", wantEnd: "sourceFile.go:6:8",
+		},
+		"function": {
+			src: "package p\n\nfunc f() {\n\tprintln()\n}\n",
+			tok: token.FUNC, mt: mutator.ExtremeVoid,
+			wantStart: lineThreeStart, wantEnd: "sourceFile.go:5:2",
+		},
+		"operator after a line directive without a column": {
+			src: "package p\n\n//line gen.y:10\nvar a = 1 >= 2\n",
+			tok: token.GEQ, mt: mutator.ConditionalsBoundary,
+			wantStart: "gen.y:10", wantEnd: "gen.y:10",
+		},
+		"function after a line directive": {
+			src: "package p\n\n//line gen.y:10:1\nfunc f() {\n\tprintln()\n}\n",
+			tok: token.FUNC, mt: mutator.ExtremeVoid,
+			wantStart: "gen.y:10:1", wantEnd: "gen.y:12:2",
+		},
+		"function that a line directive ends in a different file": {
+			src: "package p\n\nfunc f() {\n//line gen.y:10:1\n\tprintln()\n}\n",
+			tok: token.FUNC, mt: mutator.ExtremeVoid,
+			wantStart: lineThreeStart, wantEnd: "-",
+		},
+		"function that a line directive ends on an earlier line": {
+			src: "package p\n\nfunc f() {\n//line sourceFile.go:1:1\n\tprintln()\n}\n",
+			tok: token.FUNC, mt: mutator.ExtremeVoid,
+			wantStart: lineThreeStart, wantEnd: "-",
+		},
+		"function that a line directive ends in an earlier column": {
+			src: "package p\n\n/*line sourceFile.go:3:40*/ func f() { /*line sourceFile.go:3:1*/ }\n",
+			tok: token.FUNC, mt: mutator.ExtremeVoid,
+			wantStart: "sourceFile.go:3:41", wantEnd: "-",
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			pf := parseSource(t, sourceFileName, tc.src)
+			m := builtins.newMutant(pf, "example.com/test", operatorsOf(t, pf, tc.tok)[0], tc.mt)
+
+			got := []string{m.Position().String(), m.EndPosition().String()}
+			if diff := cmp.Diff([]string{tc.wantStart, tc.wantEnd}, got); diff != "" {
+				t.Errorf("start and end mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestFeatureMutantEndPositionStaysAfterApply checks that the end is the end of
+// the original source, also when the mutant adds a line to the function.
+func TestFeatureMutantEndPositionStaysAfterApply(t *testing.T) {
+	t.Parallel()
+
+	const src = "package p\n\nfunc f() {\n\tprintln()\n}\n"
+	pf := parseSource(t, sourceFileName, src)
+	m := builtins.newMutant(pf, "example.com/test", operatorsOf(t, pf, token.FUNC)[0], mutator.ExtremeVoid)
+	m.SetWorkdir(writeSource(t, sourceFileName, src))
+	want := m.EndPosition()
+
+	if err := m.Apply(); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if got := m.EndPosition(); got != want {
+		t.Errorf("EndPosition() after Apply() = %s, want %s", got, want)
+	}
+	if err := m.Rollback(); err != nil {
+		t.Fatalf("Rollback() error = %v", err)
+	}
+	if got := m.EndPosition(); got != want {
+		t.Errorf("EndPosition() after Rollback() = %s, want %s", got, want)
+	}
+}

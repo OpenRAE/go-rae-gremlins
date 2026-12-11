@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "issue": 32,
+  "summary": "Add end_line and end_column to the canonical JSON mutation object as the exclusive end of the original source text that the mutant rewrites: the end of the operator token, as in go-gremlins/gremlins#327, or the end of the function declaration for an extreme mutant. Preserve legacy operator starts and every selection, execution, status, metric, and console contract. Capture an immutable token.Pos at candidate construction before workers can edit the shared AST, then expose EndPosition through the existing mutator.Mutator and engine.mutant. Reuse the parsed file set and adjusted display coordinates. Preserve unknown columns; an invalid endpoint or a mapping to another display file or backward logical position yields the always-emitted zero endpoint pair. Keep physical file access, diff spans, coverage positions, and annotation anchors separate. Reuse the existing report DTO, encoder, output destination, wrapped errors, Logger, and tests. No new package, dependency, configuration, process, network destination, or architecture model change. See docs/development/report-end-position-preflight.md for contract boundaries and evidence obligations.",
+  "changes": [
+    {
+      "package": "internal/engine",
+      "imports": [
+        "internal/configuration",
+        "internal/coverage",
+        "internal/diff",
+        "internal/engine/workdir",
+        "internal/engine/workerpool",
+        "internal/exclusion",
+        "internal/gomodule",
+        "internal/log",
+        "internal/mutator",
+        "internal/process",
+        "internal/report",
+        "internal/schemata",
+        "internal/typeinfo"
+      ]
+    },
+    {
+      "package": "internal/mutator"
+    },
+    {
+      "package": "internal/report",
+      "imports": [
+        "internal/configuration",
+        "internal/execution",
+        "internal/log",
+        "internal/mutator",
+        "internal/report/internal"
+      ],
+      "test_imports": [
+        "internal/configuration",
+        "internal/execution",
+        "internal/log",
+        "internal/mutator",
+        "internal/report",
+        "internal/report/internal"
+      ]
+    },
+    {
+      "package": "internal/report/internal"
+    },
+    {
+      "package": "internal/engine/workerpool"
+    }
+  ],
+  "contracts": ["report"],
+  "contract_changes": {
+    "report": "compatible"
+  },
+  "trust_boundaries": "Original local source positions flow through existing candidate metadata into the existing optional local JSON report. Coordinates are data, not paths or process arguments. Adjusted display filenames never enter worker file access; parsedFile.name and os.Root retain confinement. Reuse parser, registry, annotation, build, coverage, diff, target, configuration, and error policies without extra inputs or validators. No authentication, secret, argv, environment, subprocess, persistence destination, network, or provider boundary is added. No source text, physical absolute paths, environment values, or child output is added to reports or diagnostics. The trust_changes entries describe the unchanged modeled development and delivery boundaries; the change adds no publication and changes no workflow permissions.",
+  "trust_changes": {
+    "development_checks": {
+      "destinations": ["local", "existing-ci"],
+      "network": false,
+      "execute_source": false
+    },
+    "delivery_finalization": {
+      "destinations": ["existing-ci"],
+      "network": false,
+      "execute_source": false
+    },
+    "merge_queue_policy": {
+      "destinations": ["existing-ci"],
+      "network": false,
+      "execute_source": false
+    },
+    "transport_verification": {
+      "destinations": ["existing-ci"],
+      "network": false,
+      "execute_source": false
+    }
+  },
+  "conflicts": []
+}

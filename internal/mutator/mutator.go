@@ -188,6 +188,11 @@ type Mutator interface {
 	// we can consider a refactoring to remove its use and only use Mutator.Pos.
 	Position() token.Position
 
+	// EndPosition returns the token.Position after the source text that the
+	// Mutator rewrites. It is the zero token.Position when //line directives
+	// give no end in the file of Position after it.
+	EndPosition() token.Position
+
 	// Pos returns the token.Pos of the Mutator.
 	Pos() token.Pos
 
