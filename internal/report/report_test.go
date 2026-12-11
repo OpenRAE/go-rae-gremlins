@@ -602,7 +602,12 @@ func TestFeatureReportToFileKeepsAZeroEndPosition(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "findings.json")
 	isolateConfig(t)
 	configuration.Set(configuration.UnleashOutputKey, output)
-	m := stubMutant{status: mutator.Killed, mutantType: mutator.ExtremeVoid, position: newPosition("file1.go", 3, 10), noEnd: true}
+	m := stubMutant{
+		status:     mutator.Killed,
+		mutantType: mutator.ExtremeVoid,
+		position:   newPosition("file1.go", 3, 10),
+		noEnd:      true,
+	}
 
 	if err := report.Do(report.Results{Mutants: []mutator.Mutator{m}}); err != nil {
 		t.Fatalf("Do() error = %v, want nil", err)
