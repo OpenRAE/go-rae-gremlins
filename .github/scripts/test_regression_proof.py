@@ -216,6 +216,34 @@ class RegressionProofTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("did not pass on head", result.stderr)
 
+    def test_discovery_failure_names_the_failed_test(self):
+        self.write("a/a_test.go", 'package a\nimport "testing"\n'
+                   'func TestFeatureBroken(t *testing.T) { t.Fatal("broken discovery test") }\n')
+        self.write("b/b_test.go", 'package b\nimport ("strings"; "testing"; "time")\n'
+                   'func TestFeatureNoisy(t *testing.T) {\n'
+                   '\ttime.Sleep(2 * time.Second)\n'
+                   '\tfor i := 0; i < 200; i++ { t.Log(strings.Repeat("x", 100)) }\n}\n')
+        self.git("add", ".")
+        result = self.proof()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("did not pass on head during discovery", result.stderr)
+        self.assertIn("FAIL example.test/proof/a TestFeatureBroken", result.stderr)
+        self.assertIn("broken discovery test", result.stderr)
+
+    def test_discovery_failure_names_the_failed_build(self):
+        self.write("a/a_test.go", 'package a\nimport "testing"\n'
+                   'func TestFeatureBroken(t *testing.T) { Missing() }\n')
+        self.git("add", ".")
+        result = self.proof()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL example.test/proof/a", result.stderr)
+        self.assertIn("undefined: Missing", result.stderr)
+
+    def test_failure_report_keeps_the_output_tail_without_failure_events(self):
+        report = self.helper().failure_report([], "x" * 7000 + "end")
+        self.assertEqual(len(report), 6000)
+        self.assertTrue(report.endswith("end"))
+
     def commit(self, message):
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.test",
